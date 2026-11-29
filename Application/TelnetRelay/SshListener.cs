@@ -98,6 +98,10 @@ public sealed class SshListener
         int id = Interlocked.Increment(ref _nextId);
         var info = new SessionInfo(id);
 
+        // A client that just drops the connection sends no channel close: end the
+        // bridge when the whole SSH session is gone, so the relay hangs the caller up.
+        session.Disconnected += (_, _) => info.Gone.Cancel();
+
         session.ServiceRegistered += (_, service) =>
         {
             if (service is UserAuthService auth)
@@ -140,6 +144,8 @@ public sealed class SshListener
         channel.DataReceived += (_, data) => inbound.Writer.TryWrite(data.ToArray());
         channel.EofReceived += (_, _) => { };                       // a client EOF is not a hang up
         channel.CloseReceived += (_, _) => inbound.Writer.TryComplete();
+
+        info.Gone.Token.Register(() => inbound.Writer.TryComplete());
 
         _ = Task.Run(() => BridgeAsync(info, channel, inbound));
     }
@@ -199,6 +205,7 @@ public sealed class SshListener
     {
         public SessionInfo(int id) { Id = id; }
         public int Id { get; }
+        public CancellationTokenSource Gone { get; } = new();
         public int Columns { get; set; } = 80;
         public int Rows { get; set; } = 24;
     }
