@@ -1,0 +1,205 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Threading.Channels;
+using FxSsh;
+using FxSsh.Services;
+using SshChannel = FxSsh.Services.Channel;
+
+namespace TelnetRelay;
+
+/// <summary>
+/// Lets callers use SSH instead of telnet, with no password and no key.
+///
+/// The SSH server (FxSsh) accepts any client ("none" authentication, and any
+/// public key offered), and each interactive session is bridged to the relay's
+/// own caller port over the loopback address, so the engine treats it like any
+/// other caller: busy and offline messages, telnet detection (an SSH client
+/// sends no telnet negotiation, so the BBS gets CONNECT RAW) and all the call
+/// handling stay in <see cref="RelayEngine"/>.
+///
+/// Only "shell" sessions are served. exec, subsystems (sftp) and port
+/// forwarding are refused. The BBS does its own logon, as with telnet.
+/// </summary>
+public sealed class SshListener
+{
+    private readonly RelayOptions _options;
+    private readonly Action<RelayLogLevel, string> _log;
+    private int _nextId;
+
+    public SshListener(RelayOptions options, Action<RelayLogLevel, string> log)
+    {
+        _options = options;
+        _log = log;
+    }
+
+    public async Task RunAsync(CancellationToken ct)
+    {
+        if (_options.SshPort <= 0) return;
+
+        SshServer? server = null;
+        try
+        {
+            // FxSsh takes the listen address, port and banner in StartingInfo.
+            server = new SshServer(new StartingInfo(IPAddress.Any, _options.SshPort, "SSH-2.0-TelnetRelay"));
+            LoadHostKeys(server);
+            server.ConnectionAccepted += OnConnectionAccepted;
+            server.Start();
+            _log(RelayLogLevel.Information, $"SSH callers on port {_options.SshPort} (no password).");
+
+            await Task.Delay(Timeout.Infinite, ct);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            // The telnet side keeps running if SSH can't start (port in use, key folder not writable...).
+            _log(RelayLogLevel.Error, $"SSH is off: {ex.Message}");
+        }
+        finally
+        {
+            try { server?.Stop(); } catch { }
+        }
+    }
+
+    // ---- Host keys --------------------------------------------------------
+
+    /// <summary>One ECDSA and one RSA key, created on first start and kept on disk.</summary>
+    private void LoadHostKeys(SshServer server)
+    {
+        string folder = _options.SshHostKeyFolder;
+        if (string.IsNullOrWhiteSpace(folder))
+            folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "TelnetRelay");
+        Directory.CreateDirectory(folder);
+
+        string ecdsa = LoadOrCreate(Path.Combine(folder, "ssh_host_ecdsa_p256.pem"), () => KeyGenerator.GenerateECDsaKeyPem("nistp256"));
+        string rsa = LoadOrCreate(Path.Combine(folder, "ssh_host_rsa_2048.pem"), () => KeyGenerator.GenerateRsaKeyPem(2048));
+
+        server.AddHostKey("ecdsa-sha2-nistp256", ecdsa);
+        server.AddHostKey("rsa-sha2-256", rsa);
+        server.AddHostKey("rsa-sha2-512", rsa);
+    }
+
+    private string LoadOrCreate(string path, Func<string> create)
+    {
+        if (File.Exists(path))
+            return File.ReadAllText(path);
+
+        string pem = create();
+        File.WriteAllText(path, pem);
+        _log(RelayLogLevel.Information, $"Created SSH host key {path}.");
+        return pem;
+    }
+
+    // ---- Sessions ---------------------------------------------------------
+
+    private void OnConnectionAccepted(object? sender, Session session)
+    {
+        int id = Interlocked.Increment(ref _nextId);
+        var info = new SessionInfo(id);
+
+        session.ServiceRegistered += (_, service) =>
+        {
+            if (service is UserAuthService auth)
+            {
+                // Passwordless by design: the BBS does its own logon. Any key a
+                // client offers is accepted too, so clients that try keys first
+                // (ssh-agent) get in on the first try.
+                auth.EnableNoneAuth = true;
+                auth.UserAuth += (_, e) => e.Result = true;
+            }
+            else if (service is ConnectionService connection)
+            {
+                connection.PtyReceived += (_, e) =>
+                {
+                    info.Columns = (int)e.WidthChars;
+                    info.Rows = (int)e.HeightRows;
+                };
+                connection.CommandOpened += (_, e) => OnCommandOpened(info, e);
+            }
+        };
+    }
+
+    private void OnCommandOpened(SessionInfo info, CommandRequestedArgs e)
+    {
+        if (e.ShellType != "shell")
+        {
+            // exec, subsystem: not served. Leaving Agreed unset refuses the request.
+            _log(RelayLogLevel.Information, $"SSH #{info.Id} asked for {e.ShellType}, refused.");
+            return;
+        }
+
+        e.Agreed = true;
+
+        // DataReceived hands over a view of a pooled buffer that is only valid inside
+        // the callback, so copy it into a queue; the bridge task writes the queue to the relay.
+        var inbound = System.Threading.Channels.Channel.CreateUnbounded<byte[]>(
+            new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
+
+        SshChannel channel = e.Channel;
+        channel.DataReceived += (_, data) => inbound.Writer.TryWrite(data.ToArray());
+        channel.EofReceived += (_, _) => { };                       // a client EOF is not a hang up
+        channel.CloseReceived += (_, _) => inbound.Writer.TryComplete();
+
+        _ = Task.Run(() => BridgeAsync(info, channel, inbound));
+    }
+
+    /// <summary>Joins one SSH shell channel to the relay's caller port until either side ends.</summary>
+    private async Task BridgeAsync(SessionInfo info, SshChannel channel, Channel<byte[]> inbound)
+    {
+        using var relay = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+        int localPort = 0;
+        try
+        {
+            await relay.ConnectAsync(new IPEndPoint(IPAddress.Loopback, _options.CallerPort));
+            localPort = ((IPEndPoint)relay.LocalEndPoint!).Port;
+            RelayEngine.LoopbackLabels[localPort] = $"ssh #{info.Id}";
+            _log(RelayLogLevel.Information,
+                $"SSH caller #{info.Id} opened a shell (terminal {info.Columns}x{info.Rows}).");
+
+            Task toRelay = PumpToRelayAsync(inbound.Reader, relay);
+            Task toCaller = PumpToCallerAsync(relay, channel);
+            await Task.WhenAny(toRelay, toCaller);
+        }
+        catch (Exception ex)
+        {
+            _log(RelayLogLevel.Warning, $"SSH caller #{info.Id}: {ex.Message}");
+        }
+        finally
+        {
+            if (localPort != 0) RelayEngine.LoopbackLabels.TryRemove(localPort, out _);
+            try { relay.Shutdown(SocketShutdown.Both); } catch { }
+            try { channel.SendClose(); } catch { }
+            _log(RelayLogLevel.Information, $"SSH caller #{info.Id} hung up.");
+        }
+    }
+
+    private static async Task PumpToRelayAsync(ChannelReader<byte[]> from, Socket to)
+    {
+        await foreach (byte[] chunk in from.ReadAllAsync())
+        {
+            int sent = 0;
+            while (sent < chunk.Length)
+                sent += await to.SendAsync(chunk.AsMemory(sent), SocketFlags.None);
+        }
+    }
+
+    private static async Task PumpToCallerAsync(Socket from, SshChannel to)
+    {
+        var buffer = new byte[4096];
+        while (true)
+        {
+            int n = await from.ReceiveAsync(buffer.AsMemory(), SocketFlags.None);
+            if (n == 0) return;                                     // the relay hung up the caller
+            to.SendData(buffer.AsSpan(0, n).ToArray());
+        }
+    }
+
+    private sealed class SessionInfo
+    {
+        public SessionInfo(int id) { Id = id; }
+        public int Id { get; }
+        public int Columns { get; set; } = 80;
+        public int Rows { get; set; } = 24;
+    }
+}

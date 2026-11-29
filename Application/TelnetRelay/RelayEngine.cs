@@ -625,12 +625,21 @@ public sealed class RelayEngine
         catch (ObjectDisposedException) { return false; }
     }
 
+    /// <summary>
+    /// Callers that reach the relay through its own SSH listener connect from
+    /// the loopback address; this maps their local port to the label to show
+    /// in the log (the real address of the SSH client).
+    /// </summary>
+    public static readonly System.Collections.Concurrent.ConcurrentDictionary<int, string> LoopbackLabels = new();
+
     private static string Describe(Socket socket)
     {
         try
         {
             if (socket.RemoteEndPoint is IPEndPoint ep)
             {
+                if (IPAddress.IsLoopback(ep.Address) && LoopbackLabels.TryGetValue(ep.Port, out var label))
+                    return label;
                 var address = ep.Address.IsIPv4MappedToIPv6 ? ep.Address.MapToIPv4() : ep.Address;
                 return address.ToString();
             }

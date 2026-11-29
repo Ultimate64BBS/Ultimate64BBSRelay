@@ -81,6 +81,8 @@ Connections, hangups, and busy and offline callers are logged to the Windows Eve
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `CallerPort` | 23 | Port callers connect to |
+| `SshPort` | 0 | Port for SSH callers; 0 turns SSH off. See [SSH callers](#ssh-callers) |
+| `SshHostKeyFolder` | (empty) | Where the SSH host keys are kept; empty is `C:\ProgramData\TelnetRelay` |
 | `BbsPort` | 6400 | Port the BBS dials out to |
 | `ReconnectGraceSeconds` | 5 | How long a caller waits for the BBS to redial before getting `Offline` |
 | `TelnetDetectMilliseconds` | 0 | How long to watch a new caller for telnet negotiation. 0 turns detection off and the BBS gets plain `CONNECT` |
@@ -111,6 +113,28 @@ Telnet clients (SyncTERM, PuTTY, Windows `telnet`) send telnet negotiation the m
 Whatever the caller sent while the relay was watching is passed to the BBS right after the line, so nothing is lost. A telnet client that waits for the server to negotiate first is reported as `RAW`, which is the same as the relay's behaviour with detection off.
 
 The BBS port has no password. Anyone who finds it can connect and receive the next caller, so if the relay is on the internet, limit that port to your BBS's IP with the firewall rule above.
+
+## SSH callers
+
+With `SshPort` set (2222 is a good choice, since Windows' own OpenSSH server uses 22), callers can connect with an SSH client as well as telnet:
+
+```
+ssh -p 2222 bbs.example.com
+```
+
+There is no password and no key to set up: the relay accepts any SSH client, and the BBS does its own logon, as it does for telnet callers. The difference from telnet is that the connection is encrypted.
+
+- An SSH session is joined to the BBS like a raw TCP caller: the BBS gets `CONNECT RAW` (SSH clients send no telnet negotiation), and busy and offline messages work as they do for telnet.
+- Only interactive sessions are served. `ssh host command`, SFTP and port forwarding are refused.
+- The relay makes an ECDSA and an RSA host key on first start, in `SshHostKeyFolder`. Keep them: if they change, every SSH client warns that the server's identity changed.
+- The log shows these callers as `ssh #1`, `ssh #2`, and so on, and the terminal size the client asked for.
+- Open the port in the firewall:
+
+  ```powershell
+  New-NetFirewallRule -DisplayName "Telnet Relay (SSH callers)" -Direction Inbound -Protocol TCP -LocalPort 2222 -Action Allow
+  ```
+
+Opening the relay to SSH is as open as telnet is: anyone who can reach the port can reach the BBS, and the BBS's own logon is the only gate. If the SSH server can't start (port in use, key folder not writable) the log says so and telnet keeps working.
 
 ## Repository layout
 

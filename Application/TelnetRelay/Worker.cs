@@ -17,7 +17,11 @@ public sealed class Worker : BackgroundService
     protected override Task ExecuteAsync(CancellationToken stoppingToken)
     {
         var engine = new RelayEngine(_options, Log);
-        return engine.RunAsync(stoppingToken);
+        if (_options.SshPort <= 0)
+            return engine.RunAsync(stoppingToken);
+
+        var ssh = new SshListener(_options, Log);
+        return Task.WhenAll(engine.RunAsync(stoppingToken), ssh.RunAsync(stoppingToken));
     }
 
     private void Log(RelayLogLevel level, string message)

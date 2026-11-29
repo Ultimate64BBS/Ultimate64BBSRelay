@@ -24,6 +24,9 @@
         <File Source="$(var.SourceDir)\createdump.exe" KeyPath="yes" />
       </Component>
       <Component Directory="INSTALLLOCATION">
+        <File Source="$(var.SourceDir)\FxSsh.dll" KeyPath="yes" />
+      </Component>
+      <Component Directory="INSTALLLOCATION">
         <File Source="$(var.SourceDir)\hostfxr.dll" KeyPath="yes" />
       </Component>
       <Component Directory="INSTALLLOCATION">

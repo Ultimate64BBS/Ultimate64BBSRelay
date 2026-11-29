@@ -8,6 +8,22 @@ public sealed class RelayOptions
     /// <summary>Port callers connect to (the public side).</summary>
     public int CallerPort { get; set; } = 23;
 
+    /// <summary>
+    /// Port for SSH callers. 0 (the default) turns SSH off. SSH callers need no
+    /// password and no key: the relay accepts any SSH client and hands it to the
+    /// BBS like a raw TCP caller (the BBS does its own logon). Use a port other
+    /// than 22 if Windows' own OpenSSH server is installed.
+    /// </summary>
+    public int SshPort { get; set; } = 0;
+
+    /// <summary>
+    /// Folder for the SSH host keys, created on first start. Empty: the
+    /// TelnetRelay folder under the common application data folder
+    /// (C:\ProgramData\TelnetRelay). Keep these files: a new key makes every
+    /// SSH client warn that the server changed.
+    /// </summary>
+    public string SshHostKeyFolder { get; set; } = "";
+
     /// <summary>Port the BBS dials out to and waits on.</summary>
     public int BbsPort { get; set; } = 6400;
 
