@@ -100,7 +100,19 @@ public sealed class SshListener
 
         // A client that just drops the connection sends no channel close: end the
         // bridge when the whole SSH session is gone, so the relay hangs the caller up.
-        session.Disconnected += (_, _) => info.Gone.Cancel();
+        var started = DateTime.UtcNow;
+        string client = ReadMember(session, "ClientVersion") ?? "unknown client";
+        string from = ReadMember(session, "RemoteEndPoint") ?? "unknown address";
+        _log(RelayLogLevel.Information, $"SSH #{id} connected from {from}, client {client}.");
+        StartKeepalive(session, info);
+
+        session.Disconnected += (_, _) =>
+        {
+            var lasted = DateTime.UtcNow - started;
+            _log(RelayLogLevel.Information,
+                $"SSH #{id} session ended after {lasted:hh\\:mm\\:ss} (client {client}); the relay hangs up the caller.");
+            info.Gone.Cancel();
+        };
 
         session.ServiceRegistered += (_, service) =>
         {
@@ -142,8 +154,13 @@ public sealed class SshListener
 
         SshChannel channel = e.Channel;
         channel.DataReceived += (_, data) => inbound.Writer.TryWrite(data.ToArray());
-        channel.EofReceived += (_, _) => { };                       // a client EOF is not a hang up
-        channel.CloseReceived += (_, _) => inbound.Writer.TryComplete();
+        channel.EofReceived += (_, _) =>                            // a client EOF is not a hang up
+            _log(RelayLogLevel.Information, $"SSH #{info.Id}: the client sent EOF on its shell.");
+        channel.CloseReceived += (_, _) =>
+        {
+            _log(RelayLogLevel.Information, $"SSH #{info.Id}: the client closed its shell channel.");
+            inbound.Writer.TryComplete();
+        };
 
         info.Gone.Token.Register(() => inbound.Writer.TryComplete());
 
@@ -165,7 +182,9 @@ public sealed class SshListener
 
             Task toRelay = PumpToRelayAsync(inbound.Reader, relay);
             Task toCaller = PumpToCallerAsync(relay, channel);
-            await Task.WhenAny(toRelay, toCaller);
+            var first = await Task.WhenAny(toRelay, toCaller);
+            _log(RelayLogLevel.Information,
+                $"SSH caller #{info.Id}: ending because {(first == toRelay ? "the client side closed" : "the relay side closed")}.");
         }
         catch (Exception ex)
         {
@@ -198,6 +217,65 @@ public sealed class SshListener
             int n = await from.ReceiveAsync(buffer.AsMemory(), SocketFlags.None);
             if (n == 0) return;                                     // the relay hung up the caller
             to.SendData(buffer.AsSpan(0, n).ToArray());
+        }
+    }
+
+    // ---- Keepalive and diagnostics -----------------------------------------
+    // These use reflection so the relay builds against any FxSsh version: members
+    // that this version lacks are logged and skipped instead of breaking the build.
+
+    private const int KeepaliveSeconds = 30;
+
+    private static string? ReadMember(object target, string name)
+    {
+        try
+        {
+            var t = target.GetType();
+            object? v = t.GetProperty(name)?.GetValue(target) ?? t.GetField(name)?.GetValue(target);
+            return v?.ToString();
+        }
+        catch { return null; }
+    }
+
+    /// <summary>Keeps a quiet SSH session from looking dead to anything in between.</summary>
+    private void StartKeepalive(Session session, SessionInfo info)
+    {
+        try
+        {
+            var t = session.GetType();
+
+            // Newer FxSsh: it probes by itself once told the idle time.
+            var configure = t.GetMethod("ConfigureKeepalive", new[] { typeof(TimeSpan) });
+            if (configure != null)
+            {
+                configure.Invoke(session, new object[] { TimeSpan.FromSeconds(KeepaliveSeconds) });
+                _log(RelayLogLevel.Information, $"SSH #{info.Id}: keepalive every {KeepaliveSeconds} s (FxSsh probing).");
+                return;
+            }
+
+            // Otherwise send the probe ourselves, if this version can.
+            var send = t.GetMethod("SendGlobalKeepalive", Type.EmptyTypes);
+            if (send != null)
+            {
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(KeepaliveSeconds));
+                        while (await timer.WaitForNextTickAsync(info.Gone.Token))
+                            send.Invoke(session, null);
+                    }
+                    catch { }
+                });
+                _log(RelayLogLevel.Information, $"SSH #{info.Id}: keepalive every {KeepaliveSeconds} s (relay probing).");
+                return;
+            }
+
+            _log(RelayLogLevel.Warning, $"SSH #{info.Id}: this FxSsh version has no keepalive; idle sessions are not probed.");
+        }
+        catch (Exception ex)
+        {
+            _log(RelayLogLevel.Warning, $"SSH #{info.Id}: keepalive could not start: {ex.Message}");
         }
     }
 
