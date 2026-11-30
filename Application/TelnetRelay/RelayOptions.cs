@@ -24,6 +24,14 @@ public sealed class RelayOptions
     /// </summary>
     public string SshHostKeyFolder { get; set; } = "";
 
+    /// <summary>
+    /// Seconds of quiet before the SSH library probes an SSH caller with a keepalive,
+    /// and gives up on a caller that answers none. 0 (the default) turns probing off:
+    /// an idle SSH caller then stays connected until it hangs up or its TCP connection
+    /// breaks.
+    /// </summary>
+    public int SshKeepaliveSeconds { get; set; } = 0;
+
     /// <summary>Port the BBS dials out to and waits on.</summary>
     public int BbsPort { get; set; } = 6400;
 

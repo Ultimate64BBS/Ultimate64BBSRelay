@@ -224,8 +224,6 @@ public sealed class SshListener
     // These use reflection so the relay builds against any FxSsh version: members
     // that this version lacks are logged and skipped instead of breaking the build.
 
-    private const int KeepaliveSeconds = 30;
-
     private static string? ReadMember(object target, string name)
     {
         try
@@ -237,19 +235,28 @@ public sealed class SshListener
         catch { return null; }
     }
 
-    /// <summary>Keeps a quiet SSH session from looking dead to anything in between.</summary>
+    /// <summary>Turns SSH keepalive probing on or off (RelayOptions.SshKeepaliveSeconds).</summary>
     private void StartKeepalive(Session session, SessionInfo info)
     {
         try
         {
             var t = session.GetType();
+            int seconds = _options.SshKeepaliveSeconds;
+            var configure = t.GetMethod("ConfigureKeepalive", new[] { typeof(TimeSpan) });
+
+            if (seconds <= 0)
+            {
+                // Off: say so to FxSsh too, in case this version probes by default.
+                configure?.Invoke(session, new object[] { TimeSpan.Zero });
+                _log(RelayLogLevel.Information, $"SSH #{info.Id}: keepalive off.");
+                return;
+            }
 
             // Newer FxSsh: it probes by itself once told the idle time.
-            var configure = t.GetMethod("ConfigureKeepalive", new[] { typeof(TimeSpan) });
             if (configure != null)
             {
-                configure.Invoke(session, new object[] { TimeSpan.FromSeconds(KeepaliveSeconds) });
-                _log(RelayLogLevel.Information, $"SSH #{info.Id}: keepalive every {KeepaliveSeconds} s (FxSsh probing).");
+                configure.Invoke(session, new object[] { TimeSpan.FromSeconds(seconds) });
+                _log(RelayLogLevel.Information, $"SSH #{info.Id}: keepalive every {seconds} s (FxSsh probing).");
                 return;
             }
 
@@ -261,13 +268,13 @@ public sealed class SshListener
                 {
                     try
                     {
-                        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(KeepaliveSeconds));
+                        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(seconds));
                         while (await timer.WaitForNextTickAsync(info.Gone.Token))
                             send.Invoke(session, null);
                     }
                     catch { }
                 });
-                _log(RelayLogLevel.Information, $"SSH #{info.Id}: keepalive every {KeepaliveSeconds} s (relay probing).");
+                _log(RelayLogLevel.Information, $"SSH #{info.Id}: keepalive every {seconds} s (relay probing).");
                 return;
             }
 
