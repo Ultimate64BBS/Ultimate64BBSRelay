@@ -7,20 +7,22 @@ namespace TelnetRelay;
 public sealed record MuxBoard(int Index, int TelnetPort, int SshPort, string Name, string Busy, string Offline);
 
 /// <summary>What a version 2 hello asks for: the node count, the shared menu ports and the boards.</summary>
-public sealed record MuxHello(int Nodes, int MenuTelnetPort, int MenuSshPort, IReadOnlyList<MuxBoard> Boards)
+public sealed record MuxHello(int Nodes, string HostName, IReadOnlyList<MuxBoard> Boards)
 {
     public const int MaxBoards = 8;
 
     /// <summary>
-    /// Reads the rest of a version 2 hello, after FF 03 02 nodes:
-    ///   boards, menu telnet port (2, high first), menu ssh port (2), then for each board
-    ///   telnet port (2), ssh port (2), name length + name, busy length + busy, offline length + offline.
+    /// Reads the rest of the hello, after FF 03 02 nodes:
+    ///   boards, host name length + name, then for each board
+    ///   telnet port (2, high first), ssh port (2), name length + name, busy length + busy, offline length + offline.
     /// Null if it is short or wrong.
     /// </summary>
     public static async Task<MuxHello?> ReadAsync(Socket bbs, int nodes, int perReadMilliseconds, CancellationToken ct)
     {
-        var head = await ReadExactAsync(bbs, 5, perReadMilliseconds, ct);
+        var head = await ReadExactAsync(bbs, 1, perReadMilliseconds, ct);
         if (head == null || head[0] == 0 || head[0] > MaxBoards) return null;
+        var host = await ReadTextAsync(bbs, perReadMilliseconds, ct);
+        if (host == null) return null;
         var boards = new List<MuxBoard>();
         for (int i = 0; i < head[0]; i++)
         {
@@ -32,7 +34,7 @@ public sealed record MuxHello(int Nodes, int MenuTelnetPort, int MenuSshPort, IR
             if (name == null || busy == null || offline == null) return null;
             boards.Add(new MuxBoard(i, ports[0] << 8 | ports[1], ports[2] << 8 | ports[3], name, busy, offline));
         }
-        return new MuxHello(nodes, head[1] << 8 | head[2], head[3] << 8 | head[4], boards);
+        return new MuxHello(nodes, host, boards);
     }
 
     private static async Task<string?> ReadTextAsync(Socket bbs, int ms, CancellationToken ct)
@@ -67,14 +69,13 @@ public sealed record MuxHello(int Nodes, int MenuTelnetPort, int MenuSshPort, IR
 }
 
 /// <summary>
-/// The listeners that one registered BBS asked for: the shared menu ports and each board's own. They live as long
+/// The listeners that one registered host asked for: each board's own ports. They live as long
 /// as the mux link and then for <see cref="RelayOptions.BoardListenerGraceSeconds"/> more, so a caller during a
 /// short outage reads the board's Offline text instead of getting a refused connection.
 /// </summary>
 public sealed class BoardSet
 {
     public MuxHello Hello { get; }
-    public byte MenuStatus { get; set; }
     public byte[] Status { get; }
     public MuxLink? Link { get; set; }
     public CancellationTokenSource Stop { get; } = new();
@@ -88,13 +89,12 @@ public sealed class BoardSet
         Status = new byte[hello.Boards.Count];
     }
 
-    /// <summary>The answer to a version 2 hello: FF 03 02 nodes boards, the menu's status, one status for each board.</summary>
+    /// <summary>The answer to the hello: FF 03 02 nodes boards, then one status for each board.</summary>
     public byte[] Reply(int nodes)
     {
-        var reply = new byte[5 + 1 + Status.Length];
+        var reply = new byte[5 + Status.Length];
         reply[0] = 0xFF; reply[1] = 0x03; reply[2] = 2; reply[3] = (byte)nodes; reply[4] = (byte)Status.Length;
-        reply[5] = MenuStatus;
-        Status.CopyTo(reply, 6);
+        Status.CopyTo(reply, 5);
         return reply;
     }
 

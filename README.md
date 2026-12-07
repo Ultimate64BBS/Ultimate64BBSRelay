@@ -222,21 +222,20 @@ The mux settings are in the table under *Settings*. Telnet and SSH callers both 
 
 The plain mode and the `FF 02` modem link are unchanged. Using a modem link and a mux link at the same time is not supported in this version.
 
-### The hello: several boards on one BBS
+### The hello: a host registers its boards
 
-A BBS that runs several boards at once (one C64 Ultimate, nodes shared by every board) sends this hello:
+A host (one C64 Ultimate; several hosts can share one relay) sends this hello, and the relay answers it:
 
-    FF 03 02 <nodes> <boards> <menu telnet port: 2> <menu ssh port: 2>
+    FF 03 02 <nodes> <boards> <host name length> <host name>
     then for each board (up to 8):
     <telnet port: 2> <ssh port: 2> <name length> <name> <busy length> <busy> <offline length> <offline>
 
-Ports are two bytes, high first; 0 means none. The relay opens a listener for each board's ports (SSH callers are bridged to the board's telnet listener) and for the shared menu ports, and answers
+    relay to BBS:  FF 03 02 <nodes> <boards> <one status per board>
 
-    FF 03 02 <nodes> <boards> <menu status> <one status per board>
+Ports are two bytes, high first; 0 means none (the board has no port of its own and is reached through the menu). A status of 0 means registered, 1 a port is in use or could not be opened, 2 the name is in use; a board that is not registered takes no calls and the others still run. The names, ports and texts come from the host, so `appsettings.json` holds no board ports.
 
-with a status of 0 registered, 1 a port is in use or could not be opened, 2 the name is in use (a board that is not registered takes no calls and the others still run). The port numbers, names and texts come from the BBS, so `appsettings.json` holds no board ports; the relay's own `CallerPort`, `SshPort` and `BbsPort` cannot be used by a board.
-
-- **Routing:** a caller on a board's port goes to the lowest READY node, whichever board that node served before. The CALL frame carries the board number (flags byte, board number, then the caller's address). With no READY node the caller gets that board's Busy text; the relay's own `Messages.Busy` and `Messages.Offline` are used when a board sent none.
-- **Menu:** a caller on the shared menu port sees the registered boards and types a number (Q or a pause of `MenuTimeoutSeconds` closes). With one registered board there is no menu.
-- **Outages:** when the BBS connection ends the listeners stay open for `BoardListenerGraceSeconds` (default 300), so callers read the Offline text instead of a refused connection; a BBS that returns registers again and replaces them.
-- Callers on `CallerPort` (default 23) reach board 1.
+- **Nothing listens until it is asked.** The relay opens only `BbsPort` when it starts. The caller port (`CallerPort`) and the SSH port (`SshPort`, if above 0) open when a host registers (or a plain BBS or modem link connects) and close again `BoardListenerGraceSeconds` after the last one has gone. A board's own telnet and SSH ports open and close with its registration.
+- **The caller port is the menu.** With hosts registered, a caller on `CallerPort` (or `SshPort`) sees the boards of every host, numbered (the first nine), and types a number (Q or a pause of `MenuTimeoutSeconds` closes). With one board there is no menu. With several hosts each board shows its host name. A plain BBS or modem link that is connected takes the caller port instead; mixing the two is not supported.
+- **Several hosts:** each host has its own connection, named by its host name. A host that registers again under the same name replaces its earlier connection; other hosts are not touched.
+- **Routing:** a caller goes to the lowest READY node of that host, whichever board that node served before. The CALL frame carries the board number (flags byte, board number, then the caller's address). With no READY node the caller gets that board's Busy text; the relay's own `Messages.Busy` and `Messages.Offline` are used when a board sent none.
+- **Outages:** when a host's connection ends its listeners stay open for `BoardListenerGraceSeconds` (default 300), so callers read the Offline text instead of a refused connection; a host that returns registers again and replaces them.

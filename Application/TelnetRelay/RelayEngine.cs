@@ -32,9 +32,12 @@ public sealed class RelayEngine
     private TaskCompletionSource<object>? _callerWaitingForBbs;   // caller inside the reconnect grace period:
                                                                   // gets a Socket (plain BBS) or a ModemLink
     private readonly List<ModemLink> _links = new();              // BBSes that use the relay as their modem
-    private MuxLink? _mux;                                        // a BBS that sends all its nodes over one connection
-    private BoardSet? _boards;                                    // the listeners of the registered boards (mux version 2)
+    private readonly Dictionary<string, BoardSet> _hosts = new(StringComparer.OrdinalIgnoreCase);   // the registered hosts (mux): their boards, listeners and link
     private int _activeCalls;
+    private CancellationToken _runToken;
+    private Socket? _callerListener;                              // the caller port: open only while a plain BBS or a modem link is here
+    private CancellationTokenSource? _callerStop;
+    private SshListener? _callerSsh;
 
     /// <summary>How long a new BBS connection is watched for the modem hello ($FF $02).</summary>
     public const int HelloMilliseconds = 300;
@@ -52,20 +55,19 @@ public sealed class RelayEngine
     public async Task RunAsync(CancellationToken ct)
     {
         using var bbsListener = Listen(_options.BbsPort);
-        using var callerListener = Listen(_options.CallerPort);
+        _runToken = ct;
 
         _log(RelayLogLevel.Information,
-            $"Relay started. Callers on port {_options.CallerPort}, BBS on port {_options.BbsPort}.");
+            $"Relay started. BBS on port {_options.BbsPort}; no caller port is open until a BBS asks for one.");
         _started.TrySetResult();
 
         try
         {
-            await Task.WhenAll(
-                AcceptLoopAsync(bbsListener, OnBbsAsync, ct),
-                AcceptLoopAsync(callerListener, OnCallerAsync, ct));
+            await AcceptLoopAsync(bbsListener, OnBbsAsync, ct);
         }
         finally
         {
+            CloseCallerPort();
             Socket? waiting;
             lock (_gate)
             {
@@ -73,9 +75,9 @@ public sealed class RelayEngine
                 _waitingBbs = null;
             }
             if (waiting != null) Close(waiting);
-            BoardSet? set;
-            lock (_gate) { set = _boards; _boards = null; }
-            set?.Close();
+            List<BoardSet> sets;
+            lock (_gate) { sets = _hosts.Values.ToList(); _hosts.Clear(); }
+            foreach (var set in sets) set.Close();
             _log(RelayLogLevel.Information, "Relay stopped.");
         }
     }
@@ -197,6 +199,7 @@ public sealed class RelayEngine
             return;
         }
 
+        EnsureCallerPort();
         TaskCompletionSource<object>? handTo = null;
         Socket? replaced = null;
 
@@ -232,6 +235,7 @@ public sealed class RelayEngine
 
     private async Task RunModemLinkAsync(Socket bbs, string who, CancellationToken ct)
     {
+        EnsureCallerPort();
         var link = new ModemLink(bbs, who, _options, _log, LinkAvailable);
         lock (_gate) _links.Add(link);
         _log(RelayLogLevel.Information, $"BBS connected from {who} as a modem link; waiting for a caller.");
@@ -249,27 +253,31 @@ public sealed class RelayEngine
 
     private async Task RunMuxLinkAsync(Socket bbs, string who, MuxHello hello, CancellationToken ct)
     {
-        // a new registration takes the place of the last one, listeners and all
+        EnsureCallerPort();                                          // the menu: the caller port (and SSH port) open while a host is registered
+
+        // a host that registers again (same host name) takes the place of the last registration, listeners and all;
+        // other hosts are not touched
         BoardSet? oldSet;
-        lock (_gate) { oldSet = _boards; _boards = null; }
-        oldSet?.Close();
+        lock (_gate)
+        {
+            _hosts.TryGetValue(hello.HostName, out oldSet);
+            _hosts.Remove(hello.HostName);
+        }
+        if (oldSet != null)
+        {
+            _log(RelayLogLevel.Warning, $"Host \"{hello.HostName}\" registered again; the previous connection from {oldSet.Link?.Who ?? "it"} is dropped.");
+            oldSet.Link?.Close();
+            oldSet.Close();
+        }
 
         var set = OpenBoards(hello);
         var link = new MuxLink(bbs, who, hello.Nodes, _options, _log, MuxNodeAvailable, set.Reply(hello.Nodes));
-        MuxLink? replaced;
         lock (_gate)
         {
-            replaced = _mux;
-            _mux = link;
             set.Link = link;
-            _boards = set;
+            _hosts[hello.HostName] = set;
         }
-        if (replaced != null)
-        {
-            _log(RelayLogLevel.Warning, $"Dropped the previous mux connection from {replaced.Who}.");
-            replaced.Close();
-        }
-        _log(RelayLogLevel.Information, $"BBS connected from {who} in mux mode with {link.Nodes} node(s); waiting for ready nodes.");
+        _log(RelayLogLevel.Information, $"Host \"{hello.HostName}\" connected from {who} in mux mode with {link.Nodes} node(s); waiting for ready nodes.");
         try
         {
             await link.RunAsync(ct);
@@ -278,44 +286,39 @@ public sealed class RelayEngine
         {
             lock (_gate)
             {
-                if (_mux == link) _mux = null;
                 if (set.Link == link) set.Link = null;
             }
-            _log(RelayLogLevel.Information, $"Mux connection from {who} closed.");
-            _ = CloseBoardsLaterAsync(set, ct);
+            _log(RelayLogLevel.Information, $"Mux connection from {who} (host \"{hello.HostName}\") closed.");
+            _ = CloseBoardsLaterAsync(set, hello.HostName, ct);
         }
     }
 
-    /// <summary>The boards' listeners stay a while after the BBS is gone (callers read the Offline text), then close.</summary>
-    private async Task CloseBoardsLaterAsync(BoardSet set, CancellationToken ct)
+    /// <summary>The boards' listeners stay a while after the host is gone (callers read the Offline text), then close.</summary>
+    private async Task CloseBoardsLaterAsync(BoardSet set, string host, CancellationToken ct)
     {
         try { await Task.Delay(TimeSpan.FromSeconds(Math.Max(0, _options.BoardListenerGraceSeconds)), ct); }
         catch (OperationCanceledException) { }
         lock (_gate)
         {
-            if (_boards == set && set.Link == null) _boards = null;
+            if (set.Link != null) return;                            // it came back
+            if (_hosts.TryGetValue(host, out var current) && current == set) _hosts.Remove(host);
         }
-        if (set.Link == null) set.Close();
+        set.Close();
     }
 
     /// <summary>
-    /// Opens the shared menu ports and each board's own ports. The status of the menu and of every board is
+    /// Opens each board's own ports (the shared menu is the relay's caller port). The status of every board is
     /// 0 registered, 1 a port is in use (or could not be opened), 2 the name is in use. A board that is not
     /// registered gets no listener.
     /// </summary>
     private BoardSet OpenBoards(MuxHello hello)
     {
         var set = new BoardSet(hello);
-        var used = new HashSet<int> { _options.CallerPort, _options.BbsPort };
-        if (_options.SshPort > 0) used.Add(_options.SshPort);
-
-        // the shared menu
-        if (hello.MenuTelnetPort > 0)
+        var used = new HashSet<int> { _options.BbsPort };
+        lock (_gate)
         {
-            if (!TryOpenPort(set, hello.MenuTelnetPort, used, (s, c) => OnMenuCallerAsync(s, set, c), "menu"))
-                set.MenuStatus = 1;
-            else if (hello.MenuSshPort > 0 && !TryOpenSsh(set, hello.MenuSshPort, hello.MenuTelnetPort, used))
-                set.MenuStatus = 1;
+            if (_callerListener != null) used.Add(_options.CallerPort);      // (open only while a plain BBS or a modem link is here)
+            if (_callerSsh != null) used.Add(_options.SshPort);
         }
 
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -381,21 +384,8 @@ public sealed class RelayEngine
         return true;
     }
 
-    /// <summary>A mux node became ready: give it to a caller who is waiting, if any.</summary>
-    private void MuxNodeAvailable(MuxLink link)
-    {
-        TaskCompletionSource<object>? handTo = null;
-        MuxReservation? res = null;
-        lock (_gate)
-        {
-            if (_callerWaitingForBbs != null && (res = link.TryReserve()) != null)
-            {
-                handTo = _callerWaitingForBbs;
-                _callerWaitingForBbs = null;
-            }
-        }
-        handTo?.TrySetResult(res!);
-    }
+    /// <summary>A mux node became ready. Callers come on the boards' own ports and are never held waiting, so there is nothing to hand it to.</summary>
+    private void MuxNodeAvailable(MuxLink link) { }
 
     /// <summary>A modem link is idle again: give it to a caller who is waiting, if any.</summary>
     private void LinkAvailable(ModemLink link)
@@ -412,10 +402,82 @@ public sealed class RelayEngine
         handTo?.TrySetResult(link);
     }
 
+    // ---- The caller port ----------------------------------------------------
+    // Nothing listens for callers until a BBS asks. A plain BBS or a modem link that connects gets the caller
+    // port (and SSH port); it is closed again once none of them is here, nothing is on a call and the
+    // grace period (BoardListenerGraceSeconds) has passed. Mux boards ask for their own ports in the hello.
+
+    private void EnsureCallerPort()
+    {
+        lock (_gate)
+        {
+            if (_callerListener != null) return;
+            try { _callerListener = Listen(_options.CallerPort); }
+            catch (SocketException ex)
+            {
+                _log(RelayLogLevel.Error, $"Caller port {_options.CallerPort} could not be opened: {ex.Message}");
+                return;
+            }
+            _callerStop = CancellationTokenSource.CreateLinkedTokenSource(_runToken);
+            _ = AcceptLoopAsync(_callerListener, OnCallerAsync, _callerStop.Token);
+            _log(RelayLogLevel.Information, $"Callers on port {_options.CallerPort} (a BBS is here).");
+            if (_options.SshPort > 0)
+            {
+                var ssh = new SshListener(_options, _log);
+                if (ssh.TryStart()) _callerSsh = ssh;
+            }
+        }
+        _ = WatchCallerPortAsync(_runToken);
+    }
+
+    private async Task WatchCallerPortAsync(CancellationToken ct)
+    {
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(Math.Max(1, _options.BoardListenerGraceSeconds)), ct);
+                lock (_gate)
+                {
+                    if (_waitingBbs != null || _links.Count > 0 || _activeCalls > 0 || _callerWaitingForBbs != null || _hosts.Count > 0) continue;
+                }
+                CloseCallerPort();
+                _log(RelayLogLevel.Information, "No BBS is here: the caller port is closed.");
+                return;
+            }
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    private void CloseCallerPort()
+    {
+        Socket? listener; CancellationTokenSource? stop; SshListener? ssh;
+        lock (_gate)
+        {
+            listener = _callerListener; stop = _callerStop; ssh = _callerSsh;
+            _callerListener = null; _callerStop = null; _callerSsh = null;
+        }
+        try { stop?.Cancel(); } catch (ObjectDisposedException) { }
+        try { listener?.Dispose(); } catch { }
+        ssh?.Stop();
+    }
+
     // ---- Caller side ------------------------------------------------------
 
     private async Task OnCallerAsync(Socket caller, CancellationToken ct)
     {
+        List<(BoardSet Set, MuxBoard Board)> listed = new();
+        lock (_gate)
+        {
+            bool plainHere = _waitingBbs != null || _links.Count > 0 || _callerWaitingForBbs != null;
+            if (!plainHere) listed = ListedBoards();                 // hosts are registered: the caller port is the board menu
+        }
+        if (listed.Count > 0)
+        {
+            await OnMenuCallerAsync(caller, listed, ct);
+            return;
+        }
+
         string who = Describe(caller);
         object? bbs = null;
         bool busy = false;
@@ -423,13 +485,12 @@ public sealed class RelayEngine
 
         lock (_gate)
         {
-            bbs = (object?)TakeWaitingBbs() ?? _links.FirstOrDefault(l => l.TryReserve())
-                ?? (object?)_mux?.TryReserve();
+            bbs = (object?)TakeWaitingBbs() ?? _links.FirstOrDefault(l => l.TryReserve());
             if (bbs != null)
             {
                 _activeCalls++;
             }
-            else if (_activeCalls > 0 || _callerWaitingForBbs != null || _links.Count > 0 || _mux != null)
+            else if (_activeCalls > 0 || _callerWaitingForBbs != null || _links.Count > 0)
             {
                 busy = true;
             }
@@ -479,8 +540,6 @@ public sealed class RelayEngine
         {
             if (bbs is ModemLink link)
                 await RunModemCallAsync(caller, link, who, ct);
-            else if (bbs is MuxReservation res)
-                await RunMuxCallAsync(caller, res, who, ct, 0, null);
             else
                 await RunCallAsync(caller, (Socket)bbs!, who, ct);
         }
@@ -503,7 +562,7 @@ public sealed class RelayEngine
         return null;
     }
 
-    private async Task RunMuxCallAsync(Socket caller, MuxReservation res, string who, CancellationToken ct, int board, bool? telnetKnown)
+    private async Task RunMuxCallAsync(Socket caller, MuxReservation res, string who, CancellationToken ct, BoardSet set, int board, bool? telnetKnown)
     {
         try
         {
@@ -517,7 +576,7 @@ public sealed class RelayEngine
             if (!await res.Link.CallAsync(res.Node, caller, who, telnet, early, ct, board))
             {
                 _log(RelayLogLevel.Information, $"Node {res.Node} was no longer available; caller {who} got the busy message.");
-                await SendAndCloseAsync(caller, BoardText(board, true), ct);
+                await SendAndCloseAsync(caller, BoardText(set, board, true), ct);
             }
         }
         catch (SocketException ex)
@@ -532,14 +591,21 @@ public sealed class RelayEngine
     }
 
     /// <summary>The Busy (or Offline) text of a board; the relay's own when the board sent none.</summary>
-    private string BoardText(int board, bool busy)
+    private string BoardText(BoardSet set, int board, bool busy)
     {
-        BoardSet? set;
-        lock (_gate) set = _boards;
-        string? own = null;
-        if (set != null && board >= 0 && board < set.Hello.Boards.Count)
-            own = busy ? set.Hello.Boards[board].Busy : set.Hello.Boards[board].Offline;
+        var b = set.Hello.Boards[board];
+        string own = busy ? b.Busy : b.Offline;
         return string.IsNullOrEmpty(own) ? (busy ? _options.Messages.Busy : _options.Messages.Offline) : own;
+    }
+
+    /// <summary>The boards of every registered host that can take calls, hosts in name order. Call under _gate.</summary>
+    private List<(BoardSet Set, MuxBoard Board)> ListedBoards()
+    {
+        var list = new List<(BoardSet, MuxBoard)>();
+        foreach (var set in _hosts.Values.OrderBy(x => x.Hello.HostName, StringComparer.OrdinalIgnoreCase))
+            foreach (var board in set.Hello.Boards)
+                if (set.Status[board.Index] == 0) list.Add((set, board));
+        return list;
     }
 
     /// <summary>A caller on a board's own port: a free node of the registered BBS, or the board's Busy or Offline text.</summary>
@@ -569,7 +635,7 @@ public sealed class RelayEngine
         }
         try
         {
-            await RunMuxCallAsync(caller, res, who, ct, board, telnetKnown);
+            await RunMuxCallAsync(caller, res, who, ct, set, board, telnetKnown);
         }
         finally
         {
@@ -578,23 +644,24 @@ public sealed class RelayEngine
     }
 
     /// <summary>
-    /// A caller on the shared menu port: the boards that registered are listed, the caller types a number.
-    /// With one board there is no menu.
+    /// A caller on the caller port with hosts registered: the boards of every host are listed, the caller types a
+    /// number (the first nine are listed). With one board there is no menu.
     /// </summary>
-    private async Task OnMenuCallerAsync(Socket caller, BoardSet set, CancellationToken ct)
+    private async Task OnMenuCallerAsync(Socket caller, List<(BoardSet Set, MuxBoard Board)> all, CancellationToken ct)
     {
-        var listed = set.Hello.Boards.Where(b => set.Status[b.Index] == 0).ToList();
-        if (listed.Count == 0)
-        {
-            await SendAndCloseAsync(caller, _options.Messages.Offline, ct);
-            return;
-        }
+        var listed = all.Take(9).ToList();
+        bool severalHosts = listed.Select(x => x.Set).Distinct().Count() > 1;
         bool sawTelnet = false;
-        int chosen = listed.Count == 1 ? listed[0].Index : -1;
+        int chosen = listed.Count == 1 ? 0 : -1;
         if (chosen < 0)
         {
             var text = new StringBuilder("\r\nSelect a board:\r\n\r\n");
-            for (int i = 0; i < listed.Count; i++) text.Append("  ").Append(i + 1).Append("  ").Append(listed[i].Name).Append("\r\n");
+            for (int i = 0; i < listed.Count; i++)
+            {
+                text.Append("  ").Append(i + 1).Append("  ").Append(listed[i].Board.Name);
+                if (severalHosts) text.Append("  (").Append(listed[i].Set.Hello.HostName).Append(')');
+                text.Append("\r\n");
+            }
             text.Append("\r\nNumber: ");
             await SendTextAsync(caller, text.ToString(), ct);
 
@@ -614,7 +681,7 @@ public sealed class RelayEngine
                         if (skip > 0) { skip--; if (skip == 1 && c < 251) skip = 0; continue; }
                         if (c == 0xFF) { sawTelnet = true; skip = 2; continue; }   // IAC cmd [option]
                         if (c == 'q' || c == 'Q') { Close(caller); return; }
-                        if (c >= '1' && c < '1' + listed.Count) chosen = listed[c - '1'].Index;
+                        if (c >= '1' && c < '1' + listed.Count) chosen = c - '1';
                     }
                 }
             }
@@ -622,7 +689,7 @@ public sealed class RelayEngine
             catch (SocketException) { Close(caller); return; }
             await SendTextAsync(caller, "\r\n", ct);
         }
-        await OnBoardCallerAsync(caller, set, chosen, ct, listed.Count == 1 ? null : sawTelnet);
+        await OnBoardCallerAsync(caller, listed[chosen].Set, listed[chosen].Board.Index, ct, listed.Count == 1 ? null : sawTelnet);
     }
 
     private async Task RunModemCallAsync(Socket caller, ModemLink link, string who, CancellationToken ct)

@@ -62,13 +62,13 @@ var tests = new (string Name, Func<Task> Run)[]
     ("Mux: frames split across TCP segments are put together", MuxSplitFrames),
     ("Mux: a caller who is not taking output is hung up without holding up another node", MuxSlowCaller),
     ("Mux: the relay pings a silent BBS and drops one that does not answer", MuxKeepAlive),
-    ("Mux: a caller waiting for the BBS gets a node when it connects and says READY", MuxGrace),
     ("Mux: plain BBS and modem link still work beside the new hello", MuxOthersUnchanged),
     ("Mux: the hello registers boards and the answer carries a status for each", MuxV2Hello),
     ("Mux: a caller on a board's own port gets a node, CALL carries the board number", MuxV2Call),
     ("Mux: a board's own Busy and Offline texts, the relay's when it sent none", MuxV2Texts),
     ("Mux: a port in use gives status 1, a name in use gives status 2, the others still run", MuxV2Conflicts),
-    ("Mux: the shared menu lists the boards and the number typed picks one", MuxV2Menu),
+    ("Mux: the caller port is the board menu and the number typed picks one", MuxV2Menu),
+    ("Mux: two hosts share the relay; the caller port menu lists both hosts' boards", MuxV2TwoHosts),
     ("Mux: the listeners stay for the grace period after the BBS goes, then close", MuxV2Grace),
 };
 
@@ -94,6 +94,7 @@ return failed == 0 ? 0 : 1;
 async Task Offline()
 {
     await using var relay = await TestRelay.StartAsync(grace: 1);
+    await GoneBbs(relay);                                         // the caller port is open only while a BBS has been here
     using var caller = await relay.CallAsync();
     Expect(await ReadAllAsync(caller), relay.Options.Messages.Offline, "caller text");
 }
@@ -168,9 +169,19 @@ async Task BbsHangsUp()
     await ExpectClosedAsync(caller, "caller");
 }
 
+/// <summary>A BBS connects (the relay opens the caller port for it) and then goes away.</summary>
+async Task GoneBbs(TestRelay relay)
+{
+    var bbs = await relay.BbsAsync();
+    await Task.Delay(500);                                        // (the relay waits a moment for a hello first)
+    bbs.Dispose();
+    await Task.Delay(200);
+}
+
 async Task GracePeriod()
 {
     await using var relay = await TestRelay.StartAsync(grace: 3);
+    await GoneBbs(relay);
     using var caller = await relay.CallAsync();
     await Task.Delay(500);
     using var bbs = await relay.BbsAsync();
@@ -181,9 +192,7 @@ async Task GracePeriod()
 async Task DeadIdleBbs()
 {
     await using var relay = await TestRelay.StartAsync(grace: 1);
-    var bbs = await relay.BbsAsync();
-    bbs.Dispose();
-    await Task.Delay(200);
+    await GoneBbs(relay);
     using var caller = await relay.CallAsync();
     Expect(await ReadAllAsync(caller), relay.Options.Messages.Offline, "caller text");
 }
@@ -597,9 +606,9 @@ async Task MuxHello()
 {
     await using var relay = await TestRelay.StartAsync();
     using (var bbs = await MuxBbs.ConnectAsync(relay, nodes: 3))
-        if (!bbs.Hello.SequenceEqual(new byte[] { 0xFF, 0x03, 2, 3, 1, 0, 0 })) throw new Exception("hello answer " + Convert.ToHexString(bbs.Hello));
+        if (!bbs.Hello.SequenceEqual(new byte[] { 0xFF, 0x03, 2, 3, 1, 0 })) throw new Exception("hello answer " + Convert.ToHexString(bbs.Hello));
     using (var bbs = await MuxBbs.ConnectAsync(relay, nodes: 9))
-        if (!bbs.Hello.SequenceEqual(new byte[] { 0xFF, 0x03, 2, 4, 1, 0, 0 })) throw new Exception("hello answer for 9 nodes " + Convert.ToHexString(bbs.Hello));
+        if (!bbs.Hello.SequenceEqual(new byte[] { 0xFF, 0x03, 2, 4, 1, 0 })) throw new Exception("hello answer for 9 nodes " + Convert.ToHexString(bbs.Hello));
 }
 
 async Task MuxBadVersion()
@@ -902,17 +911,6 @@ async Task MuxKeepAlive()
     await ExpectClosedAsync(bbs.Tcp, "BBS");                          // this one is not answered
 }
 
-async Task MuxGrace()
-{
-    await using var relay = await TestRelay.StartAsync(grace: 4);
-    using var caller = await relay.CallAsync();                       // no BBS yet: waits
-    await Task.Delay(300);
-    using var bbs = await MuxConnect(relay, 1, 1);
-    var f = await bbs.ReadFrameAsync();
-    if (f.Type != 1 || f.Node != 1) throw new Exception("the waiting caller should get node 1");
-    Expect(await CallerHello(caller, relay), relay.Options.Messages.Connected, "caller text");
-}
-
 async Task MuxOthersUnchanged()
 {
     await using var relay = await TestRelay.StartAsync();
@@ -929,13 +927,13 @@ async Task MuxOthersUnchanged()
 
 // ---- Mux version 2 ------------------------------------------------------------
 
-async Task<(MuxBbs Bbs, byte[] Answer)> V2Connect(TestRelay relay, int nodes, int menuTelnet, int menuSsh, params (int Telnet, int Ssh, string Name, string Busy, string Offline)[] boards)
+async Task<(MuxBbs Bbs, byte[] Answer)> V2Connect(TestRelay relay, int nodes, string host, params (int Telnet, int Ssh, string Name, string Busy, string Offline)[] boards)
 {
     var tcp = new TcpClient();
     await tcp.ConnectAsync(IPAddress.Loopback, relay.Options.BbsPort);
     var s = tcp.GetStream();
-    var hello = new List<byte> { 0xFF, 0x03, 2, (byte)nodes, (byte)boards.Length,
-        (byte)(menuTelnet >> 8), (byte)menuTelnet, (byte)(menuSsh >> 8), (byte)menuSsh };
+    var hello = new List<byte> { 0xFF, 0x03, 2, (byte)nodes, (byte)boards.Length, (byte)host.Length };
+    hello.AddRange(Encoding.Latin1.GetBytes(host));
     foreach (var b in boards)
     {
         hello.AddRange(new[] { (byte)(b.Telnet >> 8), (byte)b.Telnet, (byte)(b.Ssh >> 8), (byte)b.Ssh });
@@ -946,7 +944,7 @@ async Task<(MuxBbs Bbs, byte[] Answer)> V2Connect(TestRelay relay, int nodes, in
         }
     }
     await s.WriteAsync(hello.ToArray());
-    var answer = new byte[6 + boards.Length];
+    var answer = new byte[5 + boards.Length];
     await s.ReadExactlyAsync(answer).AsTask().WaitAsync(TimeSpan.FromSeconds(5));
     return (MuxBbs.Wrap(tcp), answer);
 }
@@ -962,9 +960,9 @@ async Task MuxV2Hello()
 {
     await using var relay = await TestRelay.StartAsync();
     int a = TestRelay.FreePort(), b = TestRelay.FreePort();
-    var (bbs, answer) = await V2Connect(relay, 3, 0, 0, (a, 0, "PROD", "", ""), (b, 0, "DEV", "", ""));
+    var (bbs, answer) = await V2Connect(relay, 3, "H", (a, 0, "PROD", "", ""), (b, 0, "DEV", "", ""));
     using var _ = bbs;
-    if (!answer.SequenceEqual(new byte[] { 0xFF, 0x03, 2, 3, 2, 0, 0, 0 })) throw new Exception("answer " + Convert.ToHexString(answer));
+    if (!answer.SequenceEqual(new byte[] { 0xFF, 0x03, 2, 3, 2, 0, 0 })) throw new Exception("answer " + Convert.ToHexString(answer));
     using var c1 = await Dial(a);                                  // both listeners are open
     using var c2 = await Dial(b);
 }
@@ -973,7 +971,7 @@ async Task MuxV2Call()
 {
     await using var relay = await TestRelay.StartAsync();
     int a = TestRelay.FreePort(), b = TestRelay.FreePort();
-    var (bbs, _) = await V2Connect(relay, 2, 0, 0, (a, 0, "PROD", "", ""), (b, 0, "DEV", "", ""));
+    var (bbs, _) = await V2Connect(relay, 2, "H", (a, 0, "PROD", "", ""), (b, 0, "DEV", "", ""));
     using var __ = bbs;
     await bbs.ReadyAsync(1);
     await bbs.ReadyAsync(2);
@@ -992,7 +990,7 @@ async Task MuxV2Texts()
 {
     await using var relay = await TestRelay.StartAsync(boardGrace: 5);
     int a = TestRelay.FreePort(), b = TestRelay.FreePort();
-    var (bbs, _) = await V2Connect(relay, 1, 0, 0, (a, 0, "PROD", "PROD is full\r\n", "PROD is down\r\n"), (b, 0, "DEV", "", ""));
+    var (bbs, _) = await V2Connect(relay, 1, "H", (a, 0, "PROD", "PROD is full\r\n", "PROD is down\r\n"), (b, 0, "DEV", "", ""));
     using var __ = bbs;                                            // no node ready
     using (var c = await Dial(a)) Expect(await ReadAllAsync(c), "PROD is full\r\n", "board's busy text");
     using (var c = await Dial(b)) Expect(await ReadAllAsync(c), relay.Options.Messages.Busy, "default busy text");
@@ -1006,45 +1004,66 @@ async Task MuxV2Conflicts()
 {
     await using var relay = await TestRelay.StartAsync();
     int free = TestRelay.FreePort(), other = TestRelay.FreePort();
-    var (bbs, answer) = await V2Connect(relay, 1, 0, 0,
+    var (bbs, answer) = await V2Connect(relay, 1, "H",
         (free, 0, "ONE", "", ""),
         (relay.Options.CallerPort, 0, "TWO", "", ""),              // the relay's own caller port
         (other, 0, "one", "", ""));                                // the name of board 1 again
     using var __ = bbs;
-    if (!answer.SequenceEqual(new byte[] { 0xFF, 0x03, 2, 1, 3, 0, 0, 1, 2 })) throw new Exception("answer " + Convert.ToHexString(answer));
+    if (!answer.SequenceEqual(new byte[] { 0xFF, 0x03, 2, 1, 3, 0, 1, 2 })) throw new Exception("answer " + Convert.ToHexString(answer));
     using var c = await Dial(free);                                // board 1 still runs
     await Task.Delay(100);
     try { using var d = await Dial(other); throw new Exception("a board with status 2 must not listen"); }
     catch (SocketException) { }
 }
 
-async Task MuxV2Menu()
+async Task<string> ReadMenuAsync(TcpClient caller)
 {
-    await using var relay = await TestRelay.StartAsync();
-    int menu = TestRelay.FreePort();
-    var (bbs, answer) = await V2Connect(relay, 2, menu, 0, (0, 0, "PROD", "", ""), (0, 0, "DEV", "", ""));
-    using var __ = bbs;
-    if (answer[5] != 0) throw new Exception("menu status " + answer[5]);
-    await bbs.ReadyAsync(1);
-    using var caller = await Dial(menu);
     string text = "";
     var buf = new byte[256];
     while (!text.Contains("Number: "))
     {
         int n = await caller.GetStream().ReadAsync(buf).AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        if (n == 0) throw new Exception("closed before the menu: " + Escape(text));
         text += Encoding.Latin1.GetString(buf, 0, n);
     }
-    if (!text.Contains("1  PROD") || !text.Contains("2  DEV")) throw new Exception("menu text: " + Escape(text));
+    return text;
+}
+
+async Task MuxV2Menu()
+{
+    await using var relay = await TestRelay.StartAsync();
+    var (bbs, answer) = await V2Connect(relay, 2, "H", (0, 0, "PROD", "", ""), (0, 0, "DEV", "", ""));
+    using var __ = bbs;
+    await bbs.ReadyAsync(1);
+    using var caller = await Dial(relay.Options.CallerPort);       // the caller port is the menu
+    var text = await ReadMenuAsync(caller);
+    if (!text.Contains("1  PROD") || !text.Contains("2  DEV") || text.Contains("(H)")) throw new Exception("menu text: " + Escape(text));
     await caller.GetStream().WriteAsync(Encoding.Latin1.GetBytes("2"));
     var f = await bbs.ReadFrameAsync();
     if (f.Type != 1 || f.Payload[1] != 1) throw new Exception($"expected CALL for board 1: type {f.Type} {Convert.ToHexString(f.Payload)}");
+}
+
+async Task MuxV2TwoHosts()
+{
+    await using var relay = await TestRelay.StartAsync();
+    var (one, _) = await V2Connect(relay, 1, "ALPHA", (0, 0, "PROD", "", ""));
+    var (two, _) = await V2Connect(relay, 1, "BETA", (0, 0, "WEST", "", ""));
+    using var _1 = one; using var _2 = two;                        // both stay: a second host does not replace the first
+    await one.ReadyAsync(1);
+    await two.ReadyAsync(1);
+    using var caller = await Dial(relay.Options.CallerPort);
+    var text = await ReadMenuAsync(caller);
+    if (!text.Contains("1  PROD  (ALPHA)") || !text.Contains("2  WEST  (BETA)")) throw new Exception("menu text: " + Escape(text));
+    await caller.GetStream().WriteAsync(Encoding.Latin1.GetBytes("2"));
+    var f = await two.ReadFrameAsync();
+    if (f.Type != 1 || f.Node != 1 || f.Payload[1] != 0) throw new Exception($"expected CALL on host BETA board 0: type {f.Type} {Convert.ToHexString(f.Payload)}");
 }
 
 async Task MuxV2Grace()
 {
     await using var relay = await TestRelay.StartAsync(boardGrace: 1);
     int a = TestRelay.FreePort();
-    var (bbs, _) = await V2Connect(relay, 1, 0, 0, (a, 0, "PROD", "", ""));
+    var (bbs, _) = await V2Connect(relay, 1, "H", (a, 0, "PROD", "", ""));
     bbs.Dispose();
     await Task.Delay(300);
     using (var c = await Dial(a)) Expect(await ReadAllAsync(c), relay.Options.Messages.Offline, "offline within the grace period");
@@ -1116,10 +1135,10 @@ sealed class MuxBbs : IDisposable
         if (version != 2)
             await bbs._s.WriteAsync(new byte[] { 0xFF, 0x03, version, nodes });
         else                                                          // one board with no ports of its own: callers come on the relay's caller port
-            await bbs._s.WriteAsync(new byte[] { 0xFF, 0x03, 2, nodes, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, (byte)'T', 0, 0 });
+            await bbs._s.WriteAsync(new byte[] { 0xFF, 0x03, 2, nodes, 1, 1, (byte)'H', 0, 0, 0, 0, 1, (byte)'T', 0, 0 });
         if (readHello)
         {
-            var hello = new byte[version == 2 ? 7 : 4];
+            var hello = new byte[version == 2 ? 6 : 4];
             await bbs._s.ReadExactlyAsync(hello).AsTask().WaitAsync(TimeSpan.FromSeconds(5));
             bbs.Hello = hello;
         }
