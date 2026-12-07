@@ -1,4 +1,4 @@
-# Ultimate64BBSRelay
+# Ultimate64 BBS Relay
 
 A telnet relay for BBSes that can't accept incoming connections, such as a Commodore 64 BBS on a C64 Ultimate (its UCI network interface can only dial out), or any BBS behind CGNAT.
 
