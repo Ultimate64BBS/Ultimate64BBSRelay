@@ -11,8 +11,8 @@ Callers can use telnet or SSH. With a plain BBS link the relay is single-line (o
 | Situation | Caller gets |
 | --- | --- |
 | BBS is connected and waiting | The `Connected` message, then the BBS |
-| BBS is on a call with someone else | The `Busy` message, then disconnect |
-| BBS isn't connected | Waits up to `ReconnectGraceSeconds` for it to redial, then the `Offline` message and disconnect |
+| BBS is on a call with someone else | The `Busy` message, then `PressAnyKey`, then disconnect |
+| BBS isn't connected | Waits up to `ReconnectGraceSeconds` for it to redial, then the `Offline` message, `PressAnyKey`, and disconnect |
 
 The grace period covers the second or two the BBS takes to redial after a call, so a caller who arrives right then is joined instead of being told the BBS is offline.
 
@@ -76,7 +76,7 @@ Connections, hangups, and busy and offline callers are logged to the Windows Eve
     "MuxNodeBufferBytes": 16384,
     "MuxPingSeconds": 60,
     "MuxPongSeconds": 10,
-    "BoardListenerGraceSeconds": 300,
+    "BoardListenerGraceSeconds": 1800,
     "MenuTimeoutSeconds": 60,
     "Messages": {
       "Connected": "connecting...\r\n",
@@ -104,13 +104,17 @@ This is the file the installer ships; the Default column below is what a setting
 | `MuxNodeBufferBytes` | 16384 | Mux link: a caller whose queued output passes this is hung up |
 | `MuxPingSeconds` | 60 | Mux link: seconds between pings |
 | `MuxPongSeconds` | 10 | Mux link: seconds to wait for the reply |
-| `BoardListenerGraceSeconds` | 300 | Mux v2: how long the boards' listeners stay open after the BBS connection ends |
+| `BoardListenerGraceSeconds` | 1800 | Mux v2: how long the boards' listeners stay open after the BBS connection ends |
 | `MenuTimeoutSeconds` | 60 | Mux v2: how long a caller may sit at the board menu |
 | `TraceData` | false | Modem link, for troubleshooting: logs every chunk of call data in hex, both ways. Busy; leave it off normally |
 | `TraceFile` | (empty) | Where `TraceData` writes instead of the event log: a text file, one timestamped line per chunk. A relative path is relative to the relay's folder |
-| `Messages.Connected` | `Connecting...` | Sent to the caller just before they're joined. Empty sends nothing |
+| `Messages.Connected` | `Connecting...` (the shipped file has it lower case) | Sent to the caller just before they're joined. Empty sends nothing |
 | `Messages.Busy` | see above | Sent when the BBS is on another call |
 | `Messages.Offline` | see above | Sent when the BBS isn't connected |
+| `Messages.PressAnyKey` | `\r\npress any key to exit...` | Sent after the Busy or Offline text; the relay waits for a key before it drops the line, so a terminal window does not close before the text is read. Empty: no wait |
+| `Messages.PressAnyKeySeconds` | 60 | How long the relay waits for that key |
+
+The relay does not yet know the caller's terminal type when it sends these texts (a C64 terminal shows lower case as capitals), so the shipped texts and the board menu are all lower case.
 
 Messages are sent one byte per character, so `\r\n` line endings and `\u00XX` escapes (for PETSCII or CP437 codes) work. Restart the service after changing settings:
 
@@ -238,4 +242,4 @@ Ports are two bytes, high first; 0 means none (the board has no port of its own 
 - **The caller port is the menu.** With hosts registered, a caller on `CallerPort` (or `SshPort`) sees the boards of every host, numbered (the first nine), and types a number (Q or a pause of `MenuTimeoutSeconds` closes). With one board there is no menu. With several hosts each board shows its host name. A plain BBS or modem link that is connected takes the caller port instead; mixing the two is not supported.
 - **Several hosts:** each host has its own connection, named by its host name. A host that registers again under the same name replaces its earlier connection; other hosts are not touched.
 - **Routing:** a caller goes to the lowest READY node of that host, whichever board that node served before. The CALL frame carries the board number (flags byte, board number, then the caller's address). With no READY node the caller gets that board's Busy text; the relay's own `Messages.Busy` and `Messages.Offline` are used when a board sent none.
-- **Outages:** when a host's connection ends its listeners stay open for `BoardListenerGraceSeconds` (default 300), so callers read the Offline text instead of a refused connection; a host that returns registers again and replaces them.
+- **Outages:** when a host's connection ends its listeners stay open for `BoardListenerGraceSeconds` (default 1800, 30 minutes), so callers read the Offline text instead of a refused connection; a host that returns registers again and replaces them.
