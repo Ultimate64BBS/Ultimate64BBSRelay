@@ -1043,7 +1043,7 @@ async Task<string> ReadMenuAsync(TcpClient caller)
 {
     string text = "";
     var buf = new byte[256];
-    while (!text.Contains("Number: "))
+    while (!text.Contains("number: "))
     {
         int n = await caller.GetStream().ReadAsync(buf).AsTask().WaitAsync(TimeSpan.FromSeconds(5));
         if (n == 0) throw new Exception("closed before the menu: " + Escape(text));
@@ -1060,7 +1060,7 @@ async Task MuxV2Menu()
     await bbs.ReadyAsync(1);
     using var caller = await Dial(relay.Options.CallerPort);       // the caller port is the menu
     var text = await ReadMenuAsync(caller);
-    if (!text.Contains("1  PROD") || !text.Contains("2  DEV") || text.Contains("(H)")) throw new Exception("menu text: " + Escape(text));
+    if (!text.Contains("1  prod") || !text.Contains("2  dev") || text.Contains("(H)")) throw new Exception("menu text: " + Escape(text));
     await caller.GetStream().WriteAsync(Encoding.Latin1.GetBytes("2"));
     var f = await bbs.ReadFrameAsync();
     if (f.Type != 1 || f.Payload[1] != 1) throw new Exception($"expected CALL for board 1: type {f.Type} {Convert.ToHexString(f.Payload)}");
@@ -1076,7 +1076,7 @@ async Task MuxV2TwoHosts()
     await two.ReadyAsync(1);
     using var caller = await Dial(relay.Options.CallerPort);
     var text = await ReadMenuAsync(caller);
-    if (!text.Contains("1  PROD  (ALPHA)") || !text.Contains("2  WEST  (BETA)")) throw new Exception("menu text: " + Escape(text));
+    if (!text.Contains("1  prod  (alpha)") || !text.Contains("2  west  (beta)")) throw new Exception("menu text: " + Escape(text));
     await caller.GetStream().WriteAsync(Encoding.Latin1.GetBytes("2"));
     var f = await two.ReadFrameAsync();
     if (f.Type != 1 || f.Node != 1 || f.Payload[1] != 0) throw new Exception($"expected CALL on host BETA board 0: type {f.Type} {Convert.ToHexString(f.Payload)}");

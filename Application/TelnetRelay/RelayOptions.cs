@@ -133,13 +133,13 @@ public sealed class RelayMessages
     public string Connected { get; set; } = "Connecting...\r\n";
 
     /// <summary>Sent when the BBS is on a call with someone else.</summary>
-    public string Busy { get; set; } = "The BBS is busy with another caller. Please try again soon.\r\n";
+    public string Busy { get; set; } = "the bbs is busy with another caller. please try again soon.\r\n";
 
     /// <summary>Sent when the BBS is not connected to the relay.</summary>
-    public string Offline { get; set; } = "The BBS is offline right now. Please try again later.\r\n";
+    public string Offline { get; set; } = "the bbs is offline right now. please try again later.\r\n";
 
     /// <summary>Sent after the Busy or Offline text: the caller presses a key before the line drops (terminals close the window at once). Empty: no wait.</summary>
-    public string PressAnyKey { get; set; } = "\r\nPress any key to exit...";
+    public string PressAnyKey { get; set; } = "\r\npress any key to exit...";
 
     /// <summary>How long the relay waits for that key.</summary>
     public int PressAnyKeySeconds { get; set; } = 60;

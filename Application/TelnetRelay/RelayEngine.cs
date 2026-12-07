@@ -667,14 +667,14 @@ public sealed class RelayEngine
         int chosen = listed.Count == 1 ? 0 : -1;
         if (chosen < 0)
         {
-            var text = new StringBuilder("\r\nSelect a board:\r\n\r\n");
+            var text = new StringBuilder("\r\nselect a board:\r\n\r\n");   // all lowercase: the terminal type is not known yet (a C64 terminal shows lowercase as capitals)
             for (int i = 0; i < listed.Count; i++)
             {
-                text.Append("  ").Append(i + 1).Append("  ").Append(listed[i].Board.Name);
-                if (severalHosts) text.Append("  (").Append(listed[i].Set.Hello.HostName).Append(')');
+                text.Append("  ").Append(i + 1).Append("  ").Append(listed[i].Board.Name.ToLowerInvariant());
+                if (severalHosts) text.Append("  (").Append(listed[i].Set.Hello.HostName.ToLowerInvariant()).Append(')');
                 text.Append("\r\n");
             }
-            text.Append("\r\nNumber: ");
+            text.Append("\r\nnumber: ");
             await SendTextAsync(caller, text.ToString(), ct);
 
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
