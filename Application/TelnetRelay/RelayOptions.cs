@@ -114,7 +114,7 @@ public sealed class RelayOptions
     /// the board's Offline text instead of a refused connection. Then they close; a BBS that comes back
     /// registers them again.
     /// </summary>
-    public int BoardListenerGraceSeconds { get; set; } = 300;
+    public int BoardListenerGraceSeconds { get; set; } = 1800;
 
     /// <summary>Mux version 2 only. How long a caller may sit at the board menu before it is closed.</summary>
     public int MenuTimeoutSeconds { get; set; } = 60;

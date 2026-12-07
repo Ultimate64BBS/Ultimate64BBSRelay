@@ -481,6 +481,7 @@ public sealed class RelayEngine
         string who = Describe(caller);
         object? bbs = null;
         bool busy = false;
+        bool offlineNow = false;
         TaskCompletionSource<object>? wait = null;
 
         lock (_gate)
@@ -494,11 +495,22 @@ public sealed class RelayEngine
             {
                 busy = true;
             }
+            else if (_hosts.Count > 0)
+            {
+                offlineNow = true;                                   // hosts registered earlier but none is connected now (setup, restart): no waiting
+            }
             else
             {
                 wait = new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously);
                 _callerWaitingForBbs = wait;
             }
+        }
+
+        if (offlineNow)
+        {
+            _log(RelayLogLevel.Information, $"Caller {who} got the offline message (every host is down).");
+            await SendAndCloseAsync(caller, _options.Messages.Offline, ct);
+            return;
         }
 
         if (busy)
