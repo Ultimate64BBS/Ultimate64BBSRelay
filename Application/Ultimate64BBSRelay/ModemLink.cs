@@ -1,7 +1,7 @@
 using System.Net.Sockets;
 using System.Text;
 
-namespace TelnetRelay;
+namespace Ultimate64BBSRelay;
 
 /// <summary>
 /// A BBS that connected with the modem hello ($FF $02), such as the Image BBS

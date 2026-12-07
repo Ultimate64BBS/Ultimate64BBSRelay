@@ -1,4 +1,4 @@
-namespace TelnetRelay;
+namespace Ultimate64BBSRelay;
 
 /// <summary>
 /// Settings read from the "Relay" section of appsettings.json.
@@ -18,8 +18,8 @@ public sealed class RelayOptions
 
     /// <summary>
     /// Folder for the SSH host keys, created on first start. Empty: the
-    /// TelnetRelay folder under the common application data folder
-    /// (C:\ProgramData\TelnetRelay). Keep these files: a new key makes every
+    /// Ultimate64BBSRelay folder under the common application data folder
+    /// (C:\ProgramData\Ultimate64BBSRelay). Keep these files: a new key makes every
     /// SSH client warn that the server changed.
     /// </summary>
     public string SshHostKeyFolder { get; set; } = "";

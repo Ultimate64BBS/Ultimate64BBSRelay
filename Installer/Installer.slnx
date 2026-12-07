@@ -4,5 +4,5 @@
     <Platform Name="x64" />
     <Platform Name="x86" />
   </Configurations>
-  <Project Path="RelayPackage/RelayPackage.iswixproj" Type="3a7b4e67-3cbb-402a-ac31-8ef9dccef68e" />
+  <Project Path="Ultimate64BBSRelayPackage/Ultimate64BBSRelayPackage.iswixproj" Type="3a7b4e67-3cbb-402a-ac31-8ef9dccef68e" />
 </Solution>

@@ -99,7 +99,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: relay-msi
+          name: ultimate64bbsrelay-msi
           path: dist
 
       - name: Create tag and GitHub release
@@ -110,5 +110,5 @@ jobs:
           gh release create "v$VERSION" dist/*.msi \
             --repo "${{ github.repository }}" \
             --target "${{ github.sha }}" \
-            --title "Relay $VERSION" \
+            --title "Ultimate64BBSRelay $VERSION" \
             --generate-notes

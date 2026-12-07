@@ -1,6 +1,6 @@
 using Microsoft.Extensions.Options;
 
-namespace TelnetRelay;
+namespace Ultimate64BBSRelay;
 
 /// <summary>Hosts the relay engine and sends its log lines to the .NET logger.</summary>
 public sealed class Worker : BackgroundService

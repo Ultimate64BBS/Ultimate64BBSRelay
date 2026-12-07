@@ -5,7 +5,7 @@ using FxSsh;
 using FxSsh.Services;
 using SshChannel = FxSsh.Services.Channel;
 
-namespace TelnetRelay;
+namespace Ultimate64BBSRelay;
 
 /// <summary>
 /// Lets callers use SSH instead of telnet, with no password and no key.
@@ -50,7 +50,7 @@ public sealed class SshListener
         try
         {
             // FxSsh takes the listen address, port and banner in StartingInfo.
-            var server = new SshServer(new StartingInfo(IPAddress.Any, _sshPort, "SSH-2.0-TelnetRelay"));
+            var server = new SshServer(new StartingInfo(IPAddress.Any, _sshPort, "SSH-2.0-Ultimate64BBSRelay"));
             lock (KeyLock) LoadHostKeys(server);
             server.ConnectionAccepted += OnConnectionAccepted;
             server.Start();
@@ -89,7 +89,7 @@ public sealed class SshListener
     {
         string folder = _options.SshHostKeyFolder;
         if (string.IsNullOrWhiteSpace(folder))
-            folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "TelnetRelay");
+            folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Ultimate64BBSRelay");
         Directory.CreateDirectory(folder);
 
         string ecdsa = LoadOrCreate(Path.Combine(folder, "ssh_host_ecdsa_p256.pem"), () => KeyGenerator.GenerateECDsaKeyPem("nistp256"));

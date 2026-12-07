@@ -3,9 +3,9 @@ Microsoft Visual Studio Solution File, Format Version 12.00
 # Visual Studio Version 17
 VisualStudioVersion = 17.0.31903.59
 MinimumVisualStudioVersion = 10.0.40219.1
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "TelnetRelay", "TelnetRelay\TelnetRelay.csproj", "{0DBBACC3-8FF6-F414-222F-A3B22289EBA5}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Ultimate64BBSRelay", "Ultimate64BBSRelay\Ultimate64BBSRelay.csproj", "{0DBBACC3-8FF6-F414-222F-A3B22289EBA5}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "TelnetRelay.Tests", "TelnetRelay.Tests\TelnetRelay.Tests.csproj", "{D221A5EC-AACB-4783-C08E-198BB60B5F7D}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Ultimate64BBSRelay.Tests", "Ultimate64BBSRelay.Tests\Ultimate64BBSRelay.Tests.csproj", "{D221A5EC-AACB-4783-C08E-198BB60B5F7D}"
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution

@@ -1,7 +1,7 @@
 ﻿<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <?define SourceDir="..\deploy"?>
   <Fragment>
-    <ComponentGroup Id="RelayComponents">
+    <ComponentGroup Id="Ultimate64BBSRelayComponents">
       <Component Directory="INSTALLLOCATION">
         <File Source="$(var.SourceDir)\appsettings.json" KeyPath="yes" />
       </Component>
@@ -660,21 +660,21 @@
         <File Source="$(var.SourceDir)\System.Xml.XPath.XDocument.dll" KeyPath="yes" />
       </Component>
       <Component Directory="INSTALLLOCATION">
-        <File Source="$(var.SourceDir)\TelnetRelay.deps.json" KeyPath="yes" />
+        <File Source="$(var.SourceDir)\Ultimate64BBSRelay.deps.json" KeyPath="yes" />
       </Component>
       <Component Directory="INSTALLLOCATION">
-        <File Source="$(var.SourceDir)\TelnetRelay.dll" KeyPath="yes" />
+        <File Source="$(var.SourceDir)\Ultimate64BBSRelay.dll" KeyPath="yes" />
       </Component>
       <Component Directory="INSTALLLOCATION">
-        <File Source="$(var.SourceDir)\TelnetRelay.exe" KeyPath="yes" />
-        <ServiceInstall Id="siF9E0E0F32BA08DA383938BD3AAC71C43" Name="TelnetRelay" DisplayName="TelnetRelay Service" Description="TelnetRelay Service" ErrorControl="normal" Start="auto" Type="ownProcess" />
-        <ServiceControl Id="scF9E0E0F32BA08DA383938BD3AAC71C43" Name="TelnetRelay" Start="install" Stop="both" Remove="both" Wait="yes" />
+        <File Source="$(var.SourceDir)\Ultimate64BBSRelay.exe" KeyPath="yes" />
+        <ServiceInstall Id="siF9E0E0F32BA08DA383938BD3AAC71C43" Name="Ultimate64BBSRelay" DisplayName="Ultimate64BBSRelay Service" Description="Ultimate64BBSRelay Service" ErrorControl="normal" Start="auto" Type="ownProcess" />
+        <ServiceControl Id="scF9E0E0F32BA08DA383938BD3AAC71C43" Name="Ultimate64BBSRelay" Start="install" Stop="both" Remove="both" Wait="yes" />
       </Component>
       <Component Directory="INSTALLLOCATION">
-        <File Source="$(var.SourceDir)\TelnetRelay.pdb" KeyPath="yes" />
+        <File Source="$(var.SourceDir)\Ultimate64BBSRelay.pdb" KeyPath="yes" />
       </Component>
       <Component Directory="INSTALLLOCATION">
-        <File Source="$(var.SourceDir)\TelnetRelay.runtimeconfig.json" KeyPath="yes" />
+        <File Source="$(var.SourceDir)\Ultimate64BBSRelay.runtimeconfig.json" KeyPath="yes" />
       </Component>
       <Component Directory="INSTALLLOCATION">
         <File Source="$(var.SourceDir)\WindowsBase.dll" KeyPath="yes" />

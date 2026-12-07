@@ -1,4 +1,4 @@
-# relay
+# Ultimate64BBSRelay
 
 A telnet relay for BBSes that can't accept incoming connections, such as a Commodore 64 BBS on a C64 Ultimate (its UCI network interface can only dial out), or any BBS behind CGNAT.
 
@@ -43,7 +43,7 @@ While the link is on a call or dialing out, other callers get the `Busy` message
 
 ## Install
 
-Run `Relay-<version>.msi`. It installs to `C:\Program Files\ISWIX LLC\Relay` and registers the `TelnetRelay` Windows service, which starts automatically, both now and at boot.
+Run `Relay-<version>.msi`. It installs to `C:\Program Files\ISWIX LLC\Relay` and registers the `Ultimate64BBSRelay` Windows service, which starts automatically, both now and at boot.
 
 The installer doesn't open the firewall yet. From an elevated PowerShell:
 
@@ -54,7 +54,7 @@ New-NetFirewallRule -DisplayName "Telnet Relay (BBS)" -Direction Inbound -Protoc
 
 To limit the BBS port to your BBS's address, add `-RemoteAddress <its IP>` to the second rule.
 
-Connections, hangups, and busy and offline callers are logged to the Windows Event Log (Windows Logs > Application, source `TelnetRelay`).
+Connections, hangups, and busy and offline callers are logged to the Windows Event Log (Windows Logs > Application, source `Ultimate64BBSRelay`).
 
 ## Settings
 
@@ -72,7 +72,7 @@ Connections, hangups, and busy and offline callers are logged to the Windows Eve
     "AnswerQuietMilliseconds": 1000,
     "ReinitWaitSeconds": 30,
     "TraceData": false,
-    "TraceFile": "C:\\ProgramData\\TelnetRelay\\trace.log",
+    "TraceFile": "C:\\ProgramData\\Ultimate64BBSRelay\\trace.log",
     "MuxNodeBufferBytes": 16384,
     "MuxPingSeconds": 60,
     "MuxPongSeconds": 10,
@@ -93,7 +93,7 @@ This is the file the installer ships; the Default column below is what a setting
 | --- | --- | --- |
 | `CallerPort` | 23 | Port callers connect to |
 | `SshPort` | 0 | Port for SSH callers; 0 turns SSH off. See [SSH callers](#ssh-callers) |
-| `SshHostKeyFolder` | (empty) | Where the SSH host keys are kept; empty is `C:\ProgramData\TelnetRelay` |
+| `SshHostKeyFolder` | (empty) | Where the SSH host keys are kept; empty is `C:\ProgramData\Ultimate64BBSRelay` |
 | `SshKeepaliveSeconds` | 0 | Seconds of quiet before an SSH caller is probed with a keepalive (and dropped if it answers none). 0 turns probing off |
 | `BbsPort` | 6400 | Port the BBS dials out to |
 | `ReconnectGraceSeconds` | 5 | How long a caller waits for the BBS to redial before getting `Offline` |
@@ -115,7 +115,7 @@ This is the file the installer ships; the Default column below is what a setting
 Messages are sent one byte per character, so `\r\n` line endings and `\u00XX` escapes (for PETSCII or CP437 codes) work. Restart the service after changing settings:
 
 ```powershell
-Restart-Service TelnetRelay
+Restart-Service Ultimate64BBSRelay
 ```
 
 Installing a newer version currently replaces `appsettings.json` with the default, so copy yours somewhere safe before upgrading.
@@ -157,23 +157,23 @@ Opening the relay to SSH is as open as telnet is: anyone who can reach the port 
 
 | Folder | Contents |
 | --- | --- |
-| `Application\TelnetRelay` | The service (.NET 11) |
-| `Application\TelnetRelay.Tests` | Scenario tests |
+| `Application\Ultimate64BBSRelay` | The service (.NET 11) |
+| `Application\Ultimate64BBSRelay.Tests` | Scenario tests |
 | `Application\tools` | `fake_bbs.py`, a stand-in BBS for testing |
-| `Installer\RelayPackage` | The IsWiX / WiX installer project |
+| `Installer\Ultimate64BBSRelayPackage` | The IsWiX / WiX installer project |
 | `Installer\Deploy` | Publish output the installer packages (not in source control) |
 
 ## Build
 
 Needs the .NET 11 SDK, and Visual Studio with the IsWiX extension for the installer.
 
-1. Open `Application\Application.sln` and publish `TelnetRelay` with the `FolderProfile` profile. It publishes a self-contained win-x64 build to `Installer\Deploy`. From the command line:
+1. Open `Application\Application.sln` and publish `Ultimate64BBSRelay` with the `FolderProfile` profile. It publishes a self-contained win-x64 build to `Installer\Deploy`. From the command line:
 
    ```powershell
-   dotnet publish Application\TelnetRelay -p:PublishProfile=FolderProfile
+   dotnet publish Application\Ultimate64BBSRelay -p:PublishProfile=FolderProfile
    ```
 
-2. Open `Installer\Installer.slnx` and build `RelayPackage`. The MSI lands in `Installer\RelayPackage\bin\<platform>\<configuration>`. Pass `-p:MSIProductVersion=x.y.z` for a release build; local builds are `0.0.1`.
+2. Open `Installer\Installer.slnx` and build `Ultimate64BBSRelayPackage`. The MSI lands in `Installer\Ultimate64BBSRelayPackage\bin\<platform>\<configuration>`. Pass `-p:MSIProductVersion=x.y.z` for a release build; local builds are `0.0.1`.
 
 Publish again before building the installer whenever the application changes, so `Installer\Deploy` is current.
 
@@ -182,14 +182,14 @@ Publish again before building the installer whenever the application changes, so
 GitHub Actions builds on Windows with the .NET 11 SDK. Both workflows run the tests, publish the service to `Installer\Deploy` and build the MSI (`.github/workflows/build.yml`).
 
 - **CI** (`ci.yml`) runs on every push to `main` and every pull request. The MSI is versioned `0.0.<run number>` and attached to the run as the `relay-msi` artifact.
-- **Release** (`release.yml`) runs only when you start it: Actions > Release > Run workflow, on `main`. Pick `patch`, `minor` or `major` to increment the latest `vX.Y.Z` tag, or pick `custom` and type a version such as `1.4.0`. It checks that the version is higher than the last release and within Windows Installer's limits (255.255.65535), stamps it on `TelnetRelay.exe` and the MSI, then creates the `vX.Y.Z` tag and a GitHub release with the MSI attached and generated release notes. The first release starts from 0.0.0.
+- **Release** (`release.yml`) runs only when you start it: Actions > Release > Run workflow, on `main`. Pick `patch`, `minor` or `major` to increment the latest `vX.Y.Z` tag, or pick `custom` and type a version such as `1.4.0`. It checks that the version is higher than the last release and within Windows Installer's limits (255.255.65535), stamps it on `Ultimate64BBSRelay.exe` and the MSI, then creates the `vX.Y.Z` tag and a GitHub release with the MSI attached and generated release notes. The first release starts from 0.0.0.
 
 ## Try it without a C64
 
 Run the relay in a console:
 
 ```powershell
-dotnet run --project Application\TelnetRelay
+dotnet run --project Application\Ultimate64BBSRelay
 ```
 
 In another window, start the stand-in BBS:
@@ -203,7 +203,7 @@ Call it with SyncTERM or `telnet 127.0.0.1 23`. It greets you and echoes what yo
 ## Tests
 
 ```powershell
-dotnet run --project Application\TelnetRelay.Tests
+dotnet run --project Application\Ultimate64BBSRelay.Tests
 ```
 
 These are scenario tests with real sockets on local ports: offline, connected, busy, hangups from each side, the reconnect grace period, a dead idle BBS connection, binary data with 0xFF bytes passing through unchanged, and telnet detection, and the modem link (AT commands, answering, dialing out, telnet callers, hang-ups both ways, holding a caller while the BBS sets up its modem, hanging up when the BBS sends modem commands mid-call).

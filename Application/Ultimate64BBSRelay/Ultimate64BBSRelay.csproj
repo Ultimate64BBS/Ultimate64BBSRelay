@@ -4,8 +4,8 @@
     <TargetFramework>net11.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <RootNamespace>TelnetRelay</RootNamespace>
-    <AssemblyName>TelnetRelay</AssemblyName>
+    <RootNamespace>Ultimate64BBSRelay</RootNamespace>
+    <AssemblyName>Ultimate64BBSRelay</AssemblyName>
     <Version>0.1.0</Version>
   </PropertyGroup>
 

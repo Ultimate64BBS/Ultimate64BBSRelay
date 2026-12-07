@@ -2,7 +2,7 @@ using System.Net.Sockets;
 using System.Text;
 using System.Threading.Channels;
 
-namespace TelnetRelay;
+namespace Ultimate64BBSRelay;
 
 /// <summary>A node that has been set aside for a caller (see <see cref="MuxLink.TryReserve"/>).</summary>
 public sealed record MuxReservation(MuxLink Link, int Node);

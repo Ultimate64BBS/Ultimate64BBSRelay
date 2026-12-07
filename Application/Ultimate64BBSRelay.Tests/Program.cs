@@ -1,7 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
-using TelnetRelay;
+using Ultimate64BBSRelay;
 
 // Scenario tests for RelayEngine. Each test starts a relay on free ports,
 // plays the BBS and the callers with plain sockets, and checks what each sees.

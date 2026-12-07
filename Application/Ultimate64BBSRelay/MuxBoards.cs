@@ -1,7 +1,7 @@
 using System.Net.Sockets;
 using System.Text;
 
-namespace TelnetRelay;
+namespace Ultimate64BBSRelay;
 
 /// <summary>One board of a version 2 hello: the ports it wants and its own Busy and Offline texts.</summary>
 public sealed record MuxBoard(int Index, int TelnetPort, int SshPort, string Name, string Busy, string Offline);

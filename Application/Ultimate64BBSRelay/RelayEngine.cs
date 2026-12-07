@@ -2,7 +2,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 
-namespace TelnetRelay;
+namespace Ultimate64BBSRelay;
 
 public enum RelayLogLevel { Information, Warning, Error }
 

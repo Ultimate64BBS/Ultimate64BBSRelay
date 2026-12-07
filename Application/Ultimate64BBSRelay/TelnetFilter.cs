@@ -1,4 +1,4 @@
-namespace TelnetRelay;
+namespace Ultimate64BBSRelay;
 
 /// <summary>
 /// The server side of telnet, for a caller the relay found to be a telnet
