@@ -4,7 +4,7 @@ A telnet relay for BBSes that can't accept incoming connections, such as a Commo
 
 The BBS dials out to the relay and waits. When a caller connects to the relay, the relay sends the BBS a `CONNECT` line and passes bytes both ways until either side hangs up. Then the BBS dials back in for the next caller.
 
-It is single-line: one caller at a time. It runs as a Windows service, with its settings in `appsettings.json`.
+Callers can use telnet or SSH. With a plain BBS link the relay is single-line (one caller at a time); a multinode BBS uses the [mux link](#mux-mode-multinode-bbs) and gets up to four callers at once. It runs as a Windows service, with its settings in `appsettings.json`.
 
 ## What callers see
 
@@ -63,32 +63,49 @@ Connections, hangups, and busy and offline callers are logged to the Windows Eve
 ```json
 {
   "Relay": {
-    "CallerPort": 23,
     "BbsPort": 6400,
+    "CallerPort": 23,
+    "SshPort": 2222,
+    "SshKeepaliveSeconds": 0,
     "ReconnectGraceSeconds": 5,
-    "TelnetDetectMilliseconds": 0,
+    "TelnetDetectMilliseconds": 300,
     "AnswerQuietMilliseconds": 1000,
     "ReinitWaitSeconds": 30,
+    "TraceData": false,
+    "TraceFile": "C:\\ProgramData\\TelnetRelay\\trace.log",
+    "MuxNodeBufferBytes": 16384,
+    "MuxPingSeconds": 60,
+    "MuxPongSeconds": 10,
+    "BoardListenerGraceSeconds": 300,
+    "MenuTimeoutSeconds": 60,
     "Messages": {
-      "Connected": "Connecting...\r\n",
-      "Busy": "The BBS is busy with another caller. Please try again soon.\r\n",
-      "Offline": "The BBS is offline right now. Please try again later.\r\n"
+      "Connected": "connecting...\r\n",
+      "Busy": "the bbs is busy with another caller. please try again soon.\r\n",
+      "Offline": "the bbs is offline right now. please try again later.\r\n"
     }
   }
 }
 ```
+
+This is the file the installer ships; the Default column below is what a setting has when the file leaves it out.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `CallerPort` | 23 | Port callers connect to |
 | `SshPort` | 0 | Port for SSH callers; 0 turns SSH off. See [SSH callers](#ssh-callers) |
 | `SshHostKeyFolder` | (empty) | Where the SSH host keys are kept; empty is `C:\ProgramData\TelnetRelay` |
+| `SshKeepaliveSeconds` | 0 | Seconds of quiet before an SSH caller is probed with a keepalive (and dropped if it answers none). 0 turns probing off |
 | `BbsPort` | 6400 | Port the BBS dials out to |
 | `ReconnectGraceSeconds` | 5 | How long a caller waits for the BBS to redial before getting `Offline` |
 | `TelnetDetectMilliseconds` | 0 | How long to watch a new caller for telnet negotiation. 0 turns detection off and the BBS gets plain `CONNECT` |
 | `AnswerQuietMilliseconds` | 1000 | Modem link: a caller is answered only once the BBS has sent no modem commands for this long |
 | `ReinitWaitSeconds` | 30 | Modem link: after a call, the longest a caller waits for the BBS to set up its modem again |
 | `CarrierToConnectMilliseconds` | 500 | Modem link: time between raising carrier and sending `CONNECT`, so Image sees the carrier before it checks for it |
+| `MuxNodeBufferBytes` | 16384 | Mux link: a caller whose queued output passes this is hung up |
+| `MuxPingSeconds` | 60 | Mux link: seconds between pings |
+| `MuxPongSeconds` | 10 | Mux link: seconds to wait for the reply |
+| `BoardListenerGraceSeconds` | 300 | Mux v2: how long the boards' listeners stay open after the BBS connection ends |
+| `MenuTimeoutSeconds` | 60 | Mux v2: how long a caller may sit at the board menu |
 | `TraceData` | false | Modem link, for troubleshooting: logs every chunk of call data in hex, both ways. Busy; leave it off normally |
 | `TraceFile` | (empty) | Where `TraceData` writes instead of the event log: a text file, one timestamped line per chunk. A relative path is relative to the relay's folder |
 | `Messages.Connected` | `Connecting...` | Sent to the caller just before they're joined. Empty sends nothing |
@@ -140,7 +157,7 @@ Opening the relay to SSH is as open as telnet is: anyone who can reach the port 
 
 | Folder | Contents |
 | --- | --- |
-| `Application\TelnetRelay` | The service (.NET 10) |
+| `Application\TelnetRelay` | The service (.NET 11) |
 | `Application\TelnetRelay.Tests` | Scenario tests |
 | `Application\tools` | `fake_bbs.py`, a stand-in BBS for testing |
 | `Installer\RelayPackage` | The IsWiX / WiX installer project |
@@ -148,7 +165,7 @@ Opening the relay to SSH is as open as telnet is: anyone who can reach the port 
 
 ## Build
 
-Needs the .NET 10 SDK, and Visual Studio with the IsWiX extension for the installer.
+Needs the .NET 11 SDK, and Visual Studio with the IsWiX extension for the installer.
 
 1. Open `Application\Application.sln` and publish `TelnetRelay` with the `FolderProfile` profile. It publishes a self-contained win-x64 build to `Installer\Deploy`. From the command line:
 
@@ -162,7 +179,7 @@ Publish again before building the installer whenever the application changes, so
 
 ## CI and releases
 
-GitHub Actions builds on Windows with the .NET 10 SDK. Both workflows run the tests, publish the service to `Installer\Deploy` and build the MSI (`.github/workflows/build.yml`).
+GitHub Actions builds on Windows with the .NET 11 SDK. Both workflows run the tests, publish the service to `Installer\Deploy` and build the MSI (`.github/workflows/build.yml`).
 
 - **CI** (`ci.yml`) runs on every push to `main` and every pull request. The MSI is versioned `0.0.<run number>` and attached to the run as the `relay-msi` artifact.
 - **Release** (`release.yml`) runs only when you start it: Actions > Release > Run workflow, on `main`. Pick `patch`, `minor` or `major` to increment the latest `vX.Y.Z` tag, or pick `custom` and type a version such as `1.4.0`. It checks that the version is higher than the last release and within Windows Installer's limits (255.255.65535), stamps it on `TelnetRelay.exe` and the MSI, then creates the `vX.Y.Z` tag and a GitHub release with the MSI attached and generated release notes. The first release starts from 0.0.0.
@@ -197,10 +214,29 @@ MIT
 
 ## Mux mode (multinode BBS)
 
-A BBS that runs several nodes over one TCP connection can send the hello `FF 03 <version> <nodes>` right after it connects to the BBS port. The relay answers with the same four bytes (nodes capped at 4) and then both sides exchange frames: `<type<<4 | node> <len> <payload>`.
+A BBS that runs several nodes over one TCP connection sends a hello right after it connects to the BBS port (version 2; version 1 is gone, so an older BBS build gets an ERROR 3 and is closed). Then both sides exchange frames: `<type<<4 | node> <len> <payload>`.
 
-Types: 0 DATA, 1 CALL (relay to BBS; flags byte, bit 0 = telnet caller, then the caller's address), 2 HANGUP, 3 READY, 4 DOWN, 5 PING, 6 PONG, 15 ERROR (1 bad frame, 2 unknown node, 3 version). A caller goes to the lowest READY node; a node is down after a call until the BBS sends READY again. Telnet negotiation stays in the relay, so the BBS sees plain bytes. See the UltimateBoard `docs/mux-protocol.md` for the full spec.
+Types: 0 DATA, 1 CALL (relay to BBS; flags byte, bit 0 = telnet caller, the board number, then the caller's address), 2 HANGUP, 3 READY, 4 DOWN, 5 PING, 6 PONG, 15 ERROR (1 bad frame, 2 unknown node, 3 version). A caller goes to the lowest READY node; a node is down after a call until the BBS sends READY again. Telnet negotiation stays in the relay, so the BBS sees plain bytes. See the Ultimate64BBS `docs/mux-protocol.md` for the full spec.
 
-Settings: `MuxNodeBufferBytes` (default 16384, a caller whose queued output goes past this is hung up), `MuxPingSeconds` (60), `MuxPongSeconds` (10).
+The mux settings are in the table under *Settings*. Telnet and SSH callers both work in mux mode.
 
 The plain mode and the `FF 02` modem link are unchanged. Using a modem link and a mux link at the same time is not supported in this version.
+
+### The hello: several boards on one BBS
+
+A BBS that runs several boards at once (one C64 Ultimate, nodes shared by every board) sends this hello:
+
+    FF 03 02 <nodes> <boards> <menu telnet port: 2> <menu ssh port: 2>
+    then for each board (up to 8):
+    <telnet port: 2> <ssh port: 2> <name length> <name> <busy length> <busy> <offline length> <offline>
+
+Ports are two bytes, high first; 0 means none. The relay opens a listener for each board's ports (SSH callers are bridged to the board's telnet listener) and for the shared menu ports, and answers
+
+    FF 03 02 <nodes> <boards> <menu status> <one status per board>
+
+with a status of 0 registered, 1 a port is in use or could not be opened, 2 the name is in use (a board that is not registered takes no calls and the others still run). The port numbers, names and texts come from the BBS, so `appsettings.json` holds no board ports; the relay's own `CallerPort`, `SshPort` and `BbsPort` cannot be used by a board.
+
+- **Routing:** a caller on a board's port goes to the lowest READY node, whichever board that node served before. The CALL frame carries the board number (flags byte, board number, then the caller's address). With no READY node the caller gets that board's Busy text; the relay's own `Messages.Busy` and `Messages.Offline` are used when a board sent none.
+- **Menu:** a caller on the shared menu port sees the registered boards and types a number (Q or a pause of `MenuTimeoutSeconds` closes). With one registered board there is no menu.
+- **Outages:** when the BBS connection ends the listeners stay open for `BoardListenerGraceSeconds` (default 300), so callers read the Offline text instead of a refused connection; a BBS that returns registers again and replaces them.
+- Callers on `CallerPort` (default 23) reach board 1.

@@ -20,7 +20,7 @@ public sealed record MuxReservation(MuxLink Link, int Node);
 /// </summary>
 public sealed class MuxLink
 {
-    public const byte Version = 1;
+    public const byte Version = 2;                    // boards share the nodes (see docs/mux-protocol.md in the BBS repository); version 1 is gone
     public const int MaxNodes = 4;                    // version 1 allows up to 4 nodes
 
     public const byte Data = 0, Call = 1, Hangup = 2, Ready = 3, Down = 4, Ping = 5, Pong = 6, Error = 15;
@@ -59,15 +59,18 @@ public sealed class MuxLink
     private long _lastRx;
     private long _pingSentAt;
 
+    private readonly byte[] _hello;
+
     public string Who { get; }
     public int Nodes { get; }
 
     public MuxLink(Socket bbs, string who, int nodes, RelayOptions options,
-        Action<RelayLogLevel, string> log, Action<MuxLink> available)
+        Action<RelayLogLevel, string> log, Action<MuxLink> available, byte[] hello)
     {
         _bbs = bbs;
         Who = who;
         Nodes = Math.Clamp(nodes, 1, MaxNodes);
+        _hello = hello;
         _options = options;
         _log = log;
         _available = available;
@@ -86,7 +89,7 @@ public sealed class MuxLink
         Task? keep = null;
         try
         {
-            await SendBufferAsync(new byte[] { 0xFF, 0x03, Version, (byte)Nodes }, cts.Token);
+            await SendBufferAsync(_hello, cts.Token);
             keep = KeepAliveAsync(cts.Token);
             await ReadLoopAsync(cts.Token);
         }
@@ -326,7 +329,7 @@ public sealed class MuxLink
     /// died): the caller has been sent nothing.
     /// </summary>
     public async Task<bool> CallAsync(int node, Socket caller, string who, bool telnet,
-        ReadOnlyMemory<byte> early, CancellationToken ct)
+        ReadOnlyMemory<byte> early, CancellationToken ct, int board = 0)
     {
         var n = _nodes[node];
         var c = new CallState
@@ -348,9 +351,10 @@ public sealed class MuxLink
         try
         {
             var address = Encoding.Latin1.GetBytes(who);
-            var payload = new byte[1 + Math.Min(address.Length, 100)];
+            var payload = new byte[2 + Math.Min(address.Length, 100)];     // flags, the board number, the caller's address
             payload[0] = (byte)(telnet ? 1 : 0);
-            Array.Copy(address, 0, payload, 1, payload.Length - 1);
+            payload[1] = (byte)board;
+            Array.Copy(address, 0, payload, 2, payload.Length - 2);
             try
             {
                 await SendFrameAsync(Call, node, payload, ct);
@@ -362,7 +366,7 @@ public sealed class MuxLink
             }
 
             served = true;
-            _log(RelayLogLevel.Information, $"Caller {who} joined node {node}{(telnet ? " (telnet)" : "")}.");
+            _log(RelayLogLevel.Information, $"Caller {who} joined node {node} of board {board + 1}{(telnet ? " (telnet)" : "")}.");
             if (!string.IsNullOrEmpty(_options.Messages.Connected))
                 c.Out.Writer.TryWrite(Encoding.Latin1.GetBytes(_options.Messages.Connected));
             if (c.Filter != null) c.Out.Writer.TryWrite(c.Filter.Offer());

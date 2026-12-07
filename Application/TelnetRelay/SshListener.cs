@@ -24,42 +24,62 @@ public sealed class SshListener
 {
     private readonly RelayOptions _options;
     private readonly Action<RelayLogLevel, string> _log;
+    private readonly int _sshPort;
+    private readonly int _targetPort;
+    private static readonly object KeyLock = new();
+    private SshServer? _server;
     private int _nextId;
 
+    /// <summary>The relay's own SSH port, bridged to its caller port.</summary>
     public SshListener(RelayOptions options, Action<RelayLogLevel, string> log)
+        : this(options, log, options.SshPort, options.CallerPort) { }
+
+    /// <summary>An SSH port bridged to a telnet port of the relay (a board's, or the shared menu's).</summary>
+    public SshListener(RelayOptions options, Action<RelayLogLevel, string> log, int sshPort, int targetPort)
     {
         _options = options;
         _log = log;
+        _sshPort = sshPort;
+        _targetPort = targetPort;
+    }
+
+    /// <summary>Starts the SSH server. False if it could not (port in use, key folder not writable...).</summary>
+    public bool TryStart()
+    {
+        if (_sshPort <= 0) return false;
+        try
+        {
+            // FxSsh takes the listen address, port and banner in StartingInfo.
+            var server = new SshServer(new StartingInfo(IPAddress.Any, _sshPort, "SSH-2.0-TelnetRelay"));
+            lock (KeyLock) LoadHostKeys(server);
+            server.ConnectionAccepted += OnConnectionAccepted;
+            server.Start();
+            _server = server;
+            _log(RelayLogLevel.Information, $"SSH callers on port {_sshPort} (no password).");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _log(RelayLogLevel.Error, $"SSH on port {_sshPort} is off: {ex.Message}");
+            return false;
+        }
+    }
+
+    public void Stop()
+    {
+        try { _server?.Stop(); } catch { }
+        _server = null;
     }
 
     public async Task RunAsync(CancellationToken ct)
     {
-        if (_options.SshPort <= 0) return;
-
-        SshServer? server = null;
+        if (_sshPort <= 0) return;
         try
         {
-            // FxSsh takes the listen address, port and banner in StartingInfo.
-            server = new SshServer(new StartingInfo(IPAddress.Any, _options.SshPort, "SSH-2.0-TelnetRelay"));
-            LoadHostKeys(server);
-            server.ConnectionAccepted += OnConnectionAccepted;
-            server.Start();
-            _log(RelayLogLevel.Information, $"SSH callers on port {_options.SshPort} (no password).");
-
-            await Task.Delay(Timeout.Infinite, ct);
+            if (TryStart()) await Task.Delay(Timeout.Infinite, ct);
         }
-        catch (OperationCanceledException)
-        {
-        }
-        catch (Exception ex)
-        {
-            // The telnet side keeps running if SSH can't start (port in use, key folder not writable...).
-            _log(RelayLogLevel.Error, $"SSH is off: {ex.Message}");
-        }
-        finally
-        {
-            try { server?.Stop(); } catch { }
-        }
+        catch (OperationCanceledException) { }
+        finally { Stop(); }
     }
 
     // ---- Host keys --------------------------------------------------------
@@ -174,7 +194,7 @@ public sealed class SshListener
         int localPort = 0;
         try
         {
-            await relay.ConnectAsync(new IPEndPoint(IPAddress.Loopback, _options.CallerPort));
+            await relay.ConnectAsync(new IPEndPoint(IPAddress.Loopback, _targetPort));
             localPort = ((IPEndPoint)relay.LocalEndPoint!).Port;
             RelayEngine.LoopbackLabels[localPort] = $"ssh #{info.Id}";
             _log(RelayLogLevel.Information,

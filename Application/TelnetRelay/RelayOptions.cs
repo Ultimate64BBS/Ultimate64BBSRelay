@@ -108,6 +108,17 @@ public sealed class RelayOptions
     /// <summary>Mux mode only. A BBS that does not answer a ping within this long is disconnected.</summary>
     public int MuxPongSeconds { get; set; } = 10;
 
+    /// <summary>
+    /// Mux version 2 only. After the BBS connection ends, the boards' own listeners (their Telnet and SSH
+    /// ports and the shared menu ports) stay open this many seconds, so a caller during a short outage gets
+    /// the board's Offline text instead of a refused connection. Then they close; a BBS that comes back
+    /// registers them again.
+    /// </summary>
+    public int BoardListenerGraceSeconds { get; set; } = 300;
+
+    /// <summary>Mux version 2 only. How long a caller may sit at the board menu before it is closed.</summary>
+    public int MenuTimeoutSeconds { get; set; } = 60;
+
     public RelayMessages Messages { get; set; } = new();
 }
 
