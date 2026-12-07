@@ -9,6 +9,7 @@ using TelnetRelay;
 var tests = new (string Name, Func<Task> Run)[]
 {
     ("Caller gets Offline when no BBS is connected", Offline),
+    ("Offline text asks for a key, a Telnet negotiation does not count, a key closes the line", OfflineKey),
     ("Caller is joined to a waiting BBS", Joined),
     ("Bytes pass both ways untouched, including 0xFF", BinaryClean),
     ("Second caller gets Busy during a call", Busy),
@@ -97,6 +98,28 @@ async Task Offline()
     await GoneBbs(relay);                                         // the caller port is open only while a BBS has been here
     using var caller = await relay.CallAsync();
     Expect(await ReadAllAsync(caller), relay.Options.Messages.Offline, "caller text");
+}
+
+async Task OfflineKey()
+{
+    await using var relay = await TestRelay.StartAsync(grace: 1);
+    relay.Options.Messages.PressAnyKey = "<KEY>";
+    await GoneBbs(relay);
+    using var caller = await relay.CallAsync();
+    var stream = caller.GetStream();
+    string want = relay.Options.Messages.Offline + "<KEY>";
+    var got = new byte[want.Length];
+    int have = 0;
+    while (have < got.Length) have += await stream.ReadAsync(got.AsMemory(have)).AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+    Expect(Encoding.Latin1.GetString(got), want, "text and prompt");
+    await stream.WriteAsync(new byte[] { 255, 252, 1 });          // IAC WONT ECHO: not a key
+    await Task.Delay(300);
+    var one = new byte[1];
+    var pending = stream.ReadAsync(one).AsTask();
+    await Task.Delay(300);
+    Expect(pending.IsCompleted ? "closed" : "open", "open", "still waiting after a negotiation");
+    await stream.WriteAsync(new byte[] { (byte)'x' });
+    Expect(await pending.WaitAsync(TimeSpan.FromSeconds(5)) == 0 ? "closed" : "data", "closed", "closed after a key");
 }
 
 async Task Joined()
@@ -1224,6 +1247,7 @@ sealed class TestRelay : IAsyncDisposable
             MuxPongSeconds = muxPong,
             BoardListenerGraceSeconds = boardGrace,
         });
+        relay.Options.Messages.PressAnyKey = "";     // (the tests read until the relay closes; the key prompt has its own test)
         var first = await Task.WhenAny(relay.Started, relay._run).WaitAsync(TimeSpan.FromSeconds(5));
         if (first == relay._run) await relay._run; // surfaces a startup error
         return relay;

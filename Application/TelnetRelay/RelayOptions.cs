@@ -137,4 +137,10 @@ public sealed class RelayMessages
 
     /// <summary>Sent when the BBS is not connected to the relay.</summary>
     public string Offline { get; set; } = "The BBS is offline right now. Please try again later.\r\n";
+
+    /// <summary>Sent after the Busy or Offline text: the caller presses a key before the line drops (terminals close the window at once). Empty: no wait.</summary>
+    public string PressAnyKey { get; set; } = "\r\nPress any key to exit...";
+
+    /// <summary>How long the relay waits for that key.</summary>
+    public int PressAnyKeySeconds { get; set; } = 60;
 }

@@ -867,11 +867,30 @@ public sealed class RelayEngine
     /// makes Windows reset the connection, which can throw away the message
     /// before the caller sees it. So: send, half-close, drain briefly, close.
     /// </summary>
-    private static async Task SendAndCloseAsync(Socket socket, string text, CancellationToken ct)
+    private async Task SendAndCloseAsync(Socket socket, string text, CancellationToken ct)
     {
         try
         {
             await SendTextAsync(socket, text, ct);
+            string prompt = _options.Messages.PressAnyKey;
+            if (!string.IsNullOrEmpty(prompt))
+            {
+                // The caller's terminal may close the window the moment the line drops: wait for a key (or a hang up, or a minute).
+                await SendTextAsync(socket, prompt, ct);
+                using var wait = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                wait.CancelAfter(TimeSpan.FromSeconds(Math.Max(1, _options.Messages.PressAnyKeySeconds)));
+                var key = new byte[64];
+                try
+                {
+                    while (true)
+                    {
+                        int n = await socket.ReceiveAsync(key, SocketFlags.None, wait.Token);
+                        if (n == 0) break;
+                        if (HasKey(key, n)) break;
+                    }
+                }
+                catch (OperationCanceledException) { }
+            }
             socket.Shutdown(SocketShutdown.Send);
 
             using var drain = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -885,6 +904,24 @@ public sealed class RelayEngine
         {
             Close(socket);
         }
+    }
+
+    /// <summary>True when the bytes hold a real key, not only Telnet negotiation (IAC command option, or IAC SB ... IAC SE).</summary>
+    private static bool HasKey(byte[] data, int n)
+    {
+        for (int i = 0; i < n; i++)
+        {
+            if (data[i] != 0xFF) return true;
+            if (i + 1 < n && data[i + 1] == 0xFF) return true;          // an escaped 255 is data
+            if (i + 1 < n && data[i + 1] == 0xFA)                         // subnegotiation: skip to IAC SE
+            {
+                i += 2;
+                while (i + 1 < n && !(data[i] == 0xFF && data[i + 1] == 0xF0)) i++;
+                i++;
+            }
+            else i += 2;                                                   // IAC WILL/WONT/DO/DONT option
+        }
+        return false;
     }
 
     private static void Tune(Socket socket)
