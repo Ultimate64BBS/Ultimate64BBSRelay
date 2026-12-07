@@ -598,13 +598,13 @@ public sealed class RelayEngine
         return string.IsNullOrEmpty(own) ? (busy ? _options.Messages.Busy : _options.Messages.Offline) : own;
     }
 
-    /// <summary>The boards of every registered host that can take calls, hosts in name order. Call under _gate.</summary>
+    /// <summary>The boards of every connected host that can take calls, hosts in name order. Call under _gate.</summary>
     private List<(BoardSet Set, MuxBoard Board)> ListedBoards()
     {
         var list = new List<(BoardSet, MuxBoard)>();
         foreach (var set in _hosts.Values.OrderBy(x => x.Hello.HostName, StringComparer.OrdinalIgnoreCase))
             foreach (var board in set.Hello.Boards)
-                if (set.Status[board.Index] == 0) list.Add((set, board));
+                if (set.Status[board.Index] == 0 && set.Link != null) list.Add((set, board));      // (a host that is gone is not offered)
         return list;
     }
 
