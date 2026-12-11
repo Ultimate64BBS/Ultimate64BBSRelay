@@ -39,6 +39,8 @@ public sealed class MuxLink
         public CancellationTokenSource End = null!;   // cancelled to end the call
         public bool EndedByBbs;                       // the BBS ended it (or the link died): no HANGUP to send
         public bool ReadyAfter;                       // the BBS sent READY while this call was still winding down
+        // where the time goes (logged when the call ends): the relay waiting for the caller, sending to the BBS, sending to the caller
+        public long UpBytes, UpReads, UpWaitTicks, UpSendTicks, DownBytes, DownSends, DownSendTicks;
     }
 
     private sealed class Node
@@ -380,9 +382,14 @@ public sealed class MuxLink
                 var buffer = new byte[1024];
                 while (true)
                 {
+                    long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
                     int r = await caller.ReceiveAsync(buffer, SocketFlags.None, c.End.Token);
+                    c.UpWaitTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
                     if (r == 0) break;
+                    c.UpBytes += r; c.UpReads++;
+                    long t1 = System.Diagnostics.Stopwatch.GetTimestamp();
                     await FromCallerAsync(c, node, buffer.AsSpan(0, r).ToArray(), c.End.Token);
+                    c.UpSendTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t1;
                 }
             }
             catch (OperationCanceledException) { }
@@ -391,6 +398,12 @@ public sealed class MuxLink
 
             _log(RelayLogLevel.Information,
                 $"Call from {who} on node {node} ended after {DateTime.UtcNow - started:hh\\:mm\\:ss}.");
+            if (c.UpBytes > 20000 || c.DownBytes > 20000)
+            {
+                double sec = 1.0 / System.Diagnostics.Stopwatch.Frequency;
+                _log(RelayLogLevel.Information,
+                    $"Node {node} traffic: from the caller {c.UpBytes} bytes in {c.UpReads} reads, {c.UpWaitTicks * sec:F1} s waiting for the caller, {c.UpSendTicks * sec:F1} s sending to the BBS; to the caller {c.DownBytes} bytes in {c.DownSends} sends, {c.DownSendTicks * sec:F1} s sending.");
+            }
             return true;
         }
         finally
@@ -431,8 +444,11 @@ public sealed class MuxLink
             await foreach (var bytes in c.Out.Reader.ReadAllAsync(c.End.Token))
             {
                 int sent = 0;
+                long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
                 while (sent < bytes.Length)
                     sent += await c.Caller.SendAsync(bytes.AsMemory(sent), SocketFlags.None, c.End.Token);
+                c.DownSendTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
+                c.DownBytes += bytes.Length; c.DownSends++;
                 Interlocked.Add(ref c.Pending, -bytes.Length);
             }
         }
