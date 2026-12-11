@@ -18,6 +18,17 @@ public sealed class TelnetFilter
     private int _state;                             // 0 data, 1 after IAC, 2 option verb, 3 in SB, 4 IAC in SB
     private byte _verb;
     private bool _afterCr;
+    private uint _hist;                             // the last data bytes (newest in the low byte), to spot the start of a ZMODEM transfer
+    private long _rawUntil;                         // while a ZMODEM transfer is on (until it has been quiet for RawQuietMs), data bytes are never changed
+
+    /// <summary>Reports what the client negotiates (for the log); null: nothing.</summary>
+    public Action<string>? Trace { get; set; }
+    /// <summary>The clock in milliseconds (a test can set it).</summary>
+    public Func<long> Clock { get; set; } = () => Environment.TickCount64;
+    public const int RawQuietMs = 3000;
+
+    /// <summary>True while a ZMODEM transfer is on: some clients (SyncTERM) send file data without agreeing to telnet binary mode, and then CR NUL and CR LF are data.</summary>
+    public bool Raw => Clock() < _rawUntil;
 
     private static bool WeMay(byte o) => o is BINARY or ECHO or SGA;
     private static bool TheyMay(byte o) => o is BINARY or SGA;
@@ -48,8 +59,13 @@ public sealed class TelnetFilter
                     if (b == IAC) { _state = 1; break; }
                     // CR NUL / CR LF is just CR, but only in text mode: in
                     // binary mode (a file upload) every byte is data
-                    if (_afterCr && (b == 0 || b == 10)) { _afterCr = false; break; }
-                    _afterCr = b == 13 && !_they[BINARY];
+                    _hist = (_hist << 8) | b;
+                    // ZPAD ZDLE B (the end of **ZDLE B, a hex header), or ZPAD ZDLE A / C (a binary header): ZMODEM
+                    if ((_hist & 0xFFFFFF) is 0x2A1842 or 0x2A1841 or 0x2A1843) _rawUntil = Clock() + RawQuietMs;
+                    else if (Clock() < _rawUntil) _rawUntil = Clock() + RawQuietMs;
+                    bool bin = _they[BINARY] || Raw;
+                    if (_afterCr && !bin && (b == 0 || b == 10)) { _afterCr = false; break; }
+                    _afterCr = b == 13 && !bin;
                     data.Add(b);
                     break;
                 case 1:
@@ -74,6 +90,7 @@ public sealed class TelnetFilter
 
     private void Negotiate(byte verb, byte opt, List<byte> reply)
     {
+        Trace?.Invoke($"client {(verb == DO ? "DO" : verb == DONT ? "DONT" : verb == WILL ? "WILL" : "WONT")} {opt}");
         switch (verb)
         {
             case DO:

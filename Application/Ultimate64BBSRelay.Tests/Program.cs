@@ -44,6 +44,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("Modem link: +++ inside data is just data", ModemPlusInData),
     ("Modem link: TraceData with TraceFile writes the trace to a file", ModemTraceFile),
     ("Telnet filter: in binary mode CR LF and CR NUL from the client stay data", TelnetBinaryCr),
+    ("Telnet filter: a ZMODEM transfer keeps CR NUL and CR LF as data even without binary mode, and ends after a quiet time", TelnetZmodemRaw),
     ("Mux: the hello is answered, nodes capped at 4", MuxHello),
     ("Mux: an unsupported version gets ERROR and is closed", MuxBadVersion),
     ("Mux: a caller gets Busy while no node is ready", MuxBusyNoNode),
@@ -519,6 +520,31 @@ Task TelnetBinaryCr()
     text.FromClient(new byte[] { 13, 10, 65, 13, 0 }, data, reply);
     if (!data.SequenceEqual(new byte[] { 13, 65, 13 }))
         throw new Exception("text mode: " + Convert.ToHexString(data.ToArray()));
+    return Task.CompletedTask;
+}
+
+Task TelnetZmodemRaw()
+{
+    long now = 0;
+    var f = new TelnetFilter { Clock = () => now };           // text mode: the client never agreed to binary
+    var data = new List<byte>(); var reply = new List<byte>();
+    f.FromClient(new byte[] { 13, 0, 65 }, data, reply);
+    if (!data.SequenceEqual(new byte[] { 13, 65 })) throw new Exception("text before: " + Convert.ToHexString(data.ToArray()));
+    data.Clear();
+    byte[] start = { 0x2A, 0x2A, 0x18, 0x42, 0x30, 0x30 };    // ** ZDLE B 0 0: a hex header
+    byte[] body = { 13, 0, 13, 10, 66 };
+    f.FromClient(start, data, reply);
+    now = 1000;
+    f.FromClient(body, data, reply);
+    if (!data.Skip(start.Length).SequenceEqual(body)) throw new Exception("zmodem: " + Convert.ToHexString(data.ToArray()));
+    now = 1000 + TelnetFilter.RawQuietMs - 1;                 // still within the quiet time of the last byte
+    data.Clear();
+    f.FromClient(new byte[] { 13, 0 }, data, reply);
+    if (!data.SequenceEqual(new byte[] { 13, 0 })) throw new Exception("zmodem, later: " + Convert.ToHexString(data.ToArray()));
+    now += TelnetFilter.RawQuietMs + 1;                       // quiet: text mode again
+    data.Clear();
+    f.FromClient(new byte[] { 13, 0, 67 }, data, reply);
+    if (!data.SequenceEqual(new byte[] { 13, 67 })) throw new Exception("after: " + Convert.ToHexString(data.ToArray()));
     return Task.CompletedTask;
 }
 

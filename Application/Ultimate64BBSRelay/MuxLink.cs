@@ -335,7 +335,7 @@ public sealed class MuxLink
         var c = new CallState
         {
             Caller = caller,
-            Filter = telnet ? new TelnetFilter() : null,
+            Filter = telnet ? new TelnetFilter { Trace = t => _log(RelayLogLevel.Information, $"Node {node} board {board + 1}: telnet {t}") } : null,
             Out = Channel.CreateUnbounded<byte[]>(new UnboundedChannelOptions { SingleReader = true }),
             End = CancellationTokenSource.CreateLinkedTokenSource(ct),
         };
