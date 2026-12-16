@@ -574,8 +574,10 @@ public sealed class RelayEngine
         return null;
     }
 
-    private async Task RunMuxCallAsync(Socket caller, MuxReservation res, string who, CancellationToken ct, BoardSet set, int board, bool? telnetKnown)
+    /// <summary>True: the BBS ended the call and the caller is still connected (not closed), so the board menu can come back.</summary>
+    private async Task<bool> RunMuxCallAsync(Socket caller, MuxReservation res, string who, CancellationToken ct, BoardSet set, int board, bool? telnetKnown, bool keepCaller = false)
     {
+        var outcome = keepCaller ? new MuxLink.CallOutcome() : null;
         try
         {
             ReadOnlyMemory<byte> early = ReadOnlyMemory<byte>.Empty;
@@ -585,7 +587,7 @@ public sealed class RelayEngine
                 early = await ReadEarlyBytesAsync(caller, _options.TelnetDetectMilliseconds, 512, ct);
                 telnet = early.Length > 0 && early.Span[0] == 0xFF; // IAC
             }
-            if (!await res.Link.CallAsync(res.Node, caller, who, telnet, early, ct, board))
+            if (!await res.Link.CallAsync(res.Node, caller, who, telnet, early, ct, board, outcome))
             {
                 _log(RelayLogLevel.Information, $"Node {res.Node} was no longer available; caller {who} got the busy message.");
                 await SendAndCloseAsync(caller, BoardText(set, board, true), ct);
@@ -598,8 +600,9 @@ public sealed class RelayEngine
         finally
         {
             res.Link.Release(res.Node);                  // does nothing if the call used the node
-            Close(caller);
+            if (outcome is not { CallerAlive: true }) Close(caller);
         }
+        return outcome is { CallerAlive: true };
     }
 
     /// <summary>The Busy (or Offline) text of a board; the relay's own when the board sent none.</summary>
@@ -621,7 +624,7 @@ public sealed class RelayEngine
     }
 
     /// <summary>A caller on a board's own port: a free node of the registered BBS, or the board's Busy or Offline text.</summary>
-    private async Task OnBoardCallerAsync(Socket caller, BoardSet set, int board, CancellationToken ct, bool? telnetKnown)
+    private async Task<bool> OnBoardCallerAsync(Socket caller, BoardSet set, int board, CancellationToken ct, bool? telnetKnown, bool keepCaller = false)
     {
         string who = Describe(caller);
         MuxReservation? res = null;
@@ -643,11 +646,11 @@ public sealed class RelayEngine
             if (string.IsNullOrEmpty(text)) text = offline ? _options.Messages.Offline : _options.Messages.Busy;
             _log(RelayLogLevel.Information, $"Caller {who} on board {board + 1} got the {(offline ? "offline" : "busy")} message.");
             await SendAndCloseAsync(caller, text, ct);
-            return;
+            return false;
         }
         try
         {
-            await RunMuxCallAsync(caller, res, who, ct, set, board, telnetKnown);
+            return await RunMuxCallAsync(caller, res, who, ct, set, board, telnetKnown, keepCaller);
         }
         finally
         {
@@ -659,7 +662,21 @@ public sealed class RelayEngine
     /// A caller on the caller port with hosts registered: the boards of every host are listed, the caller types a
     /// number (the first nine are listed). With one board there is no menu.
     /// </summary>
+    /// <summary>The board menu; after a call that the BBS ended (the caller logged off) the menu is shown again until the caller leaves.</summary>
     private async Task OnMenuCallerAsync(Socket caller, List<(BoardSet Set, MuxBoard Board)> all, CancellationToken ct)
+    {
+        while (await MenuOnceAsync(caller, all, ct))
+        {
+            lock (_gate) all = ListedBoards();
+            if (all.Count < 2)                                       // nothing to choose from any more
+            {
+                await SendAndCloseAsync(caller, _options.Messages.Offline, ct);
+                return;
+            }
+        }
+    }
+
+    private async Task<bool> MenuOnceAsync(Socket caller, List<(BoardSet Set, MuxBoard Board)> all, CancellationToken ct)
     {
         var listed = all.Take(9).ToList();
         bool severalHosts = listed.Select(x => x.Set).Distinct().Count() > 1;
@@ -686,22 +703,23 @@ public sealed class RelayEngine
                 while (chosen < 0)
                 {
                     int n = await caller.ReceiveAsync(buffer, SocketFlags.None, limit.Token);
-                    if (n == 0) { Close(caller); return; }
+                    if (n == 0) { Close(caller); return false; }
                     for (int i = 0; i < n && chosen < 0; i++)
                     {
                         byte c = buffer[i];
                         if (skip > 0) { skip--; if (skip == 1 && c < 251) skip = 0; continue; }
                         if (c == 0xFF) { sawTelnet = true; skip = 2; continue; }   // IAC cmd [option]
-                        if (c == 'q' || c == 'Q') { Close(caller); return; }
+                        if (c == 'q' || c == 'Q') { Close(caller); return false; }
                         if (c >= '1' && c < '1' + listed.Count) chosen = c - '1';
                     }
                 }
             }
-            catch (OperationCanceledException) { Close(caller); return; }
-            catch (SocketException) { Close(caller); return; }
+            catch (OperationCanceledException) { Close(caller); return false; }
+            catch (SocketException) { Close(caller); return false; }
             await SendTextAsync(caller, "\r\n", ct);
         }
-        await OnBoardCallerAsync(caller, listed[chosen].Set, listed[chosen].Board.Index, ct, listed.Count == 1 ? null : sawTelnet);
+        // with a menu shown the caller stays connected when the BBS ends the call (the log off), and the menu comes back
+        return await OnBoardCallerAsync(caller, listed[chosen].Set, listed[chosen].Board.Index, ct, listed.Count == 1 ? null : sawTelnet, keepCaller: listed.Count > 1) && listed.Count > 1;
     }
 
     private async Task RunModemCallAsync(Socket caller, ModemLink link, string who, CancellationToken ct)

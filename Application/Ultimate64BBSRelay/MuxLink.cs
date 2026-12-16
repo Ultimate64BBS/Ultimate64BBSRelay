@@ -26,6 +26,9 @@ public sealed class MuxLink
     public const byte Data = 0, Call = 1, Hangup = 2, Ready = 3, Down = 4, Ping = 5, Pong = 6, Error = 15;
     public const byte ErrBadFrame = 1, ErrUnknownNode = 2, ErrVersion = 3;
 
+    /// <summary>Filled in by CallAsync: the BBS ended the call and the caller is still connected (not closed).</summary>
+    public sealed class CallOutcome { public bool CallerAlive; }
+
     private enum NodeState { Down, Ready, Reserved, InCall }
 
     // one call on a node; a node's next call gets a new one, so a call that is
@@ -38,6 +41,7 @@ public sealed class MuxLink
         public long Pending;                          // bytes in Out
         public CancellationTokenSource End = null!;   // cancelled to end the call
         public bool EndedByBbs;                       // the BBS ended it (or the link died): no HANGUP to send
+        public volatile bool CallerGone;              // the caller dropped (or its socket failed): nothing to hand back to the menu
         public bool ReadyAfter;                       // the BBS sent READY while this call was still winding down
         // where the time goes (logged when the call ends): the relay waiting for the caller, sending to the BBS, sending to the caller
         public long UpBytes, UpReads, UpWaitTicks, UpSendTicks, DownBytes, DownSends, DownSendTicks;
@@ -331,7 +335,7 @@ public sealed class MuxLink
     /// died): the caller has been sent nothing.
     /// </summary>
     public async Task<bool> CallAsync(int node, Socket caller, string who, bool telnet,
-        ReadOnlyMemory<byte> early, CancellationToken ct, int board = 0)
+        ReadOnlyMemory<byte> early, CancellationToken ct, int board = 0, CallOutcome? outcome = null)
     {
         var n = _nodes[node];
         var c = new CallState
@@ -385,7 +389,7 @@ public sealed class MuxLink
                     long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
                     int r = await caller.ReceiveAsync(buffer, SocketFlags.None, c.End.Token);
                     c.UpWaitTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
-                    if (r == 0) break;
+                    if (r == 0) { c.CallerGone = true; break; }
                     c.UpBytes += r; c.UpReads++;
                     long t1 = System.Diagnostics.Stopwatch.GetTimestamp();
                     await FromCallerAsync(c, node, buffer.AsSpan(0, r).ToArray(), c.End.Token);
@@ -393,8 +397,8 @@ public sealed class MuxLink
                 }
             }
             catch (OperationCanceledException) { }
-            catch (SocketException) { }
-            catch (ObjectDisposedException) { }
+            catch (SocketException) { c.CallerGone = true; }
+            catch (ObjectDisposedException) { c.CallerGone = true; }
 
             _log(RelayLogLevel.Information,
                 $"Call from {who} on node {node} ended after {DateTime.UtcNow - started:hh\\:mm\\:ss}.");
@@ -411,9 +415,10 @@ public sealed class MuxLink
             c.End.Cancel();
             if (writer != null) { try { await writer; } catch { } }
 
-            bool tell, nowReady = false;
+            bool tell, nowReady = false, endedByBbs;
             lock (_lock)
             {
+                endedByBbs = c.EndedByBbs && !_dead;
                 tell = !c.EndedByBbs && !_dead && n.Current == c && n.State == NodeState.InCall;
                 if (n.Current == c)
                 {
@@ -428,7 +433,11 @@ public sealed class MuxLink
                 try { await SendFrameAsync(Hangup, node, Array.Empty<byte>(), CancellationToken.None); }
                 catch (Exception ex) when (ex is SocketException or ObjectDisposedException) { }
             }
-            if (served)
+            if (served && outcome != null && endedByBbs && !c.CallerGone && !ct.IsCancellationRequested)
+            {
+                outcome.CallerAlive = true;                     // the BBS ended the call (the log off): the caller stays connected for the board menu
+            }
+            else if (served)
             {
                 try { caller.Shutdown(SocketShutdown.Both); } catch { }
                 caller.Dispose();
@@ -453,8 +462,8 @@ public sealed class MuxLink
             }
         }
         catch (OperationCanceledException) { }
-        catch (SocketException) { c.End.Cancel(); }             // the caller is gone
-        catch (ObjectDisposedException) { c.End.Cancel(); }
+        catch (SocketException) { c.CallerGone = true; c.End.Cancel(); }             // the caller is gone
+        catch (ObjectDisposedException) { c.CallerGone = true; c.End.Cancel(); }
         finally
         {
             bool byBbs;

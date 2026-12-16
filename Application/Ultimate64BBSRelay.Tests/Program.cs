@@ -70,6 +70,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("Mux: a board's own Busy and Offline texts, the relay's when it sent none", MuxV2Texts),
     ("Mux: a port in use gives status 1, a name in use gives status 2, the others still run", MuxV2Conflicts),
     ("Mux: the caller port is the board menu and the number typed picks one", MuxV2Menu),
+    ("Mux: when the BBS ends the call the board menu comes back on the same connection", MuxV2MenuAgain),
     ("Mux: two hosts share the relay; the caller port menu lists both hosts' boards", MuxV2TwoHosts),
     ("Mux: the listeners stay for the grace period after the BBS goes, then close", MuxV2Grace),
 };
@@ -1090,6 +1091,27 @@ async Task MuxV2Menu()
     await caller.GetStream().WriteAsync(Encoding.Latin1.GetBytes("2"));
     var f = await bbs.ReadFrameAsync();
     if (f.Type != 1 || f.Payload[1] != 1) throw new Exception($"expected CALL for board 1: type {f.Type} {Convert.ToHexString(f.Payload)}");
+}
+
+async Task MuxV2MenuAgain()
+{
+    await using var relay = await TestRelay.StartAsync();
+    var (bbs, answer) = await V2Connect(relay, 2, "H", (0, 0, "PROD", "", ""), (0, 0, "DEV", "", ""));
+    using var __ = bbs;
+    await bbs.ReadyAsync(1);
+    using var caller = await Dial(relay.Options.CallerPort);
+    await ReadMenuAsync(caller);
+    await caller.GetStream().WriteAsync(Encoding.Latin1.GetBytes("1"));
+    var f = await bbs.ReadFrameAsync();
+    if (f.Type != 1) throw new Exception("expected CALL");
+    await bbs.SendAsync(0, 1, Encoding.Latin1.GetBytes("goodbye"));
+    await bbs.SendAsync(2, 1, Array.Empty<byte>());                // the caller logged off
+    await bbs.SendAsync(3, 1, Array.Empty<byte>());
+    var text = await ReadMenuAsync(caller);                        // the same connection gets the menu again
+    if (!text.Contains("goodbye") || !text.Contains("1  prod") || !text.Contains("2  dev")) throw new Exception("menu text: " + Escape(text));
+    await caller.GetStream().WriteAsync(Encoding.Latin1.GetBytes("2"));
+    var g = await bbs.ReadFrameAsync();
+    if (g.Type != 1 || g.Payload[1] != 1) throw new Exception("expected a second CALL for board 2");
 }
 
 async Task MuxV2TwoHosts()
