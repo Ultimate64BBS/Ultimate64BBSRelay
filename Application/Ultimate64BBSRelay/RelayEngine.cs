@@ -691,6 +691,7 @@ public sealed class RelayEngine
                 if (severalHosts) text.Append("  (").Append(listed[i].Set.Hello.HostName.ToLowerInvariant()).Append(')');
                 text.Append("\r\n");
             }
+            text.Append("  q  quit\r\n");
             text.Append("\r\nnumber: ");
             await SendTextAsync(caller, text.ToString(), ct);
 
