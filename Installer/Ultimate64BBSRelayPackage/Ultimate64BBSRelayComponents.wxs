@@ -141,9 +141,6 @@
         <File Source="$(var.SourceDir)\mscordaccore.dll" KeyPath="yes" />
       </Component>
       <Component Directory="INSTALLLOCATION">
-        <File Source="$(var.SourceDir)\mscordaccore_amd64_amd64_11.0.26.53018.dll" KeyPath="yes" />
-      </Component>
-      <Component Directory="INSTALLLOCATION">
         <File Source="$(var.SourceDir)\mscordbi.dll" KeyPath="yes" />
       </Component>
       <Component Directory="INSTALLLOCATION">
